@@ -34,6 +34,26 @@ service cloud.firestore {
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40;
     }
+    // Kommentare zu Rezepten: alle in der Familie lesen und schreiben,
+    // ändern und löschen darf nur, wer den Kommentar geschrieben hat.
+    match /familien/{familie}/kommentare/{kommentar} {
+      allow read: if familie.size() >= 16;
+      allow create: if familie.size() >= 16 && request.auth != null
+        && request.resource.data.id == kommentar
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.recipeId is string
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000;
+      allow update: if familie.size() >= 16 && request.auth != null
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000;
+      allow delete: if familie.size() >= 16 && request.auth != null
+        && resource.data.uid == request.auth.uid;
+    }
     // Kontonamen: jeden Namen gibt es nur einmal. Zum Anmelden kann ein einzelner
     // Name nachgeschlagen werden, eine Liste aller Namen gibt es nicht.
     match /namen/{name} {

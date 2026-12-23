@@ -157,6 +157,26 @@
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
   .detail-cols > section > h2:first-child { margin-top: 8px; }
+  /* Kommentare im Chat-Stil */
+  .comments { margin-top: 36px; max-width: 760px; }
+  .cmt { display: flex; gap: 10px; align-items: flex-end; margin: 14px 0; }
+  .cmt.mine { flex-direction: row-reverse; }
+  .cmt-body { max-width: 78%; display: flex; flex-direction: column; align-items: flex-start; }
+  .cmt.mine .cmt-body { align-items: flex-end; }
+  .cmt-head { font-size: .78rem; color: var(--muted); margin: 0 12px 3px; }
+  .cmt-head b { color: var(--text); font-weight: 600; }
+  .bubble { background: var(--card); border: 1px solid var(--line); border-radius: 18px 18px 18px 4px; padding: 9px 14px;
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmt.mine .bubble { background: var(--accent-soft); border-color: var(--accent-soft); border-radius: 18px 18px 4px 18px; }
+  .cmt-actions { display: flex; gap: 14px; margin: 4px 12px 0; }
+  .cmt-actions button { background: none; border: 0; color: var(--muted); font-size: .8rem; cursor: pointer; padding: 2px 0; }
+  .cmt-empty { color: var(--muted); margin: 8px 0; }
+  .comment-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 16px; }
+  .comment-form textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 22px; padding: 10px 16px;
+    background: var(--card); max-height: 160px; line-height: 1.4; }
+  .comment-form .send { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
+    font-size: 1.1rem; cursor: pointer; flex: none; }
+  .dialog textarea.field { resize: vertical; min-height: 110px; }
   /* Mehr Abstand zwischen Zutaten, Zubereitung und Notizen */
   .col-steps { margin-top: 36px; }
   .col-steps h2 + .fmt + h2 { margin-top: 36px; }
@@ -304,7 +324,12 @@ const localStore = {
     onCats(list);
   },
   putCategory(c) { this._saveCats((this._cats() || []).filter(x => x.id !== c.id).concat(c)); },
-  delCategory(id) { this._saveCats((this._cats() || []).filter(x => x.id !== id)); }
+  delCategory(id) { this._saveCats((this._cats() || []).filter(x => x.id !== id)); },
+  _comments() { try { return JSON.parse(localStorage.getItem("comments")) || []; } catch { return []; } },
+  _saveComments(list) { localStorage.setItem("comments", JSON.stringify(list)); if (this._onComments) this._onComments(list); },
+  watchComments(onComments) { this._onComments = onComments; onComments(this._comments()); },
+  putComment(c) { this._saveComments(this._comments().filter(x => x.id !== c.id).concat(c)); },
+  delComment(id) { this._saveComments(this._comments().filter(x => x.id !== id)); }
 };
 
 const cloudStore = {
@@ -413,6 +438,7 @@ const cloudStore = {
     this._col = fs.collection(db, "familien", family, "rezepte");
     this._members = fs.collection(db, "familien", family, "mitglieder");
     this._catsCol = fs.collection(db, "familien", family, "kategorien");
+    this._commentsCol = fs.collection(db, "familien", family, "kommentare");
     this._family = family;
     fs.onSnapshot(this._col,
       snap => onChange(snap.docs.map(d => d.data())),
@@ -476,6 +502,19 @@ const cloudStore = {
   },
   delCategory(id) {
     this._fs.deleteDoc(this._fs.doc(this._catsCol, id)).catch(e => toast("Kategorie konnte nicht gelöscht werden: " + e.code));
+  },
+  // Kommentare zu Rezepten (eigene Liste, damit das Rezept selbst unverändert bleibt).
+  watchComments(onComments) {
+    this._fs.onSnapshot(this._commentsCol,
+      snap => onComments(snap.docs.map(d => d.data())),
+      err => console.error("Kommentare nicht lesbar:", err.code));
+  },
+  putComment(c) {
+    this._fs.setDoc(this._fs.doc(this._commentsCol, c.id), { ...c, uid: this.user() ? this.user().uid : null })
+      .catch(e => toast("Kommentar konnte nicht gespeichert werden: " + e.code));
+  },
+  delComment(id) {
+    this._fs.deleteDoc(this._fs.doc(this._commentsCol, id)).catch(e => toast("Kommentar konnte nicht gelöscht werden: " + e.code));
   }
 };
 
@@ -762,6 +801,14 @@ function onRecipes(list) {
   ready = true;
   if (location.hash.startsWith("#edit") || location.hash.startsWith("#profil")) return;
   render();
+}
+// Kommentare: nur die Kommentarliste neu zeichnen, damit ein angefangener Text erhalten bleibt.
+let comments = [];
+function onComments(list) {
+  comments = list;
+  const [view, id] = location.hash.slice(1).split("/");
+  const r = view === "r" && recipes.find(x => x.id === id);
+  if (r && $("#commentList")) renderComments(r);
 }
 function onMembers(list) {
   for (const m of list) members[m.id] = m;
@@ -1055,23 +1102,25 @@ function renderMenu() {
    Zeigt eine Frage mit "Abbrechen" und "Fortfahren", optional mit Eingabefeld.
    Ergebnis: null = abgebrochen, sonst true bzw. der eingegebene Text.            */
 // Linker Knopf → false, Tippen daneben → null (nichts tun).
-function askDialog({ title, text, input, inputType = "text", okLabel = "Fortfahren", cancelLabel = "Abbrechen", danger = false }) {
+function askDialog({ title, text, input, inputType = "text", multiline = false, okLabel = "Fortfahren", cancelLabel = "Abbrechen", danger = false }) {
   return new Promise(resolve => {
     const wrap = document.createElement("div");
     wrap.className = "dialog-backdrop";
     wrap.innerHTML = `
       <form class="dialog" role="dialog" aria-modal="true">
         <h3>${esc(title)}</h3>
-        ${input !== undefined ? `<input class="field" type="${inputType}" maxlength="${inputType === "password" ? 60 : 40}" required value="${esc(input)}">` : ""}
-        <p>${esc(text)}</p>
+        ${input === undefined ? "" : multiline
+          ? `<textarea class="field" rows="5" maxlength="2000" required>${esc(input)}</textarea>`
+          : `<input class="field" type="${inputType}" maxlength="${inputType === "password" ? 60 : 40}" required value="${esc(input)}">`}
+        ${text ? `<p>${esc(text)}</p>` : ""}
         <div class="dialog-actions">
           <button type="button" class="btn" data-cancel>${esc(cancelLabel)}</button>
           <button type="submit" class="btn ${danger ? "danger" : "primary"}">${esc(okLabel)}</button>
         </div>
       </form>`;
     document.body.appendChild(wrap);
-    const field = wrap.querySelector("input");
-    if (field) { field.focus(); field.select(); }
+    const field = wrap.querySelector("input, textarea");
+    if (field) { field.focus(); multiline ? field.setSelectionRange(field.value.length, field.value.length) : field.select(); }
     const close = val => { wrap.remove(); resolve(val); };
     wrap.querySelector("[data-cancel]").onclick = () => close(false);
     wrap.onclick = e => { if (e.target === wrap) close(null); };
@@ -1346,7 +1395,10 @@ let detailServings = null, detailId = null, checked = new Set();
 function renderDetail(id) {
   const r = recipes.find(x => x.id === id);
   if (!r) { toast("Rezept nicht gefunden"); return go(""); }
-  if (detailId !== id) { detailId = id; detailServings = r.servings || 4; checked = new Set(); }
+  // Wird gerade ein Kommentar geschrieben, nur die Kommentare auffrischen (Tastatur bleibt offen).
+  if (detailId === id && document.activeElement && document.activeElement.id === "commentText") return renderComments(r);
+  if (detailId !== id) { detailId = id; detailServings = r.servings || 4; checked = new Set(); commentDraft = ""; }
+  migrateNotes(r);
   setHeader({ title: r.title, back: true, fav: isFav(r.id) });
   const factor = r.servings ? detailServings / r.servings : 1;
   const steps = stepsText(r).trim();
@@ -1370,7 +1422,6 @@ function renderDetail(id) {
     </section>
     <section class="col-steps">
     ${steps ? `<h2>Zubereitung</h2><div class="fmt">${formatText(steps)}</div>` : ""}
-    ${r.notes ? `<h2>Notizen</h2><p>${esc(r.notes).replace(/\n/g, "<br>")}</p>` : ""}
     </section>
     </div>
     <div class="actions">
@@ -1378,7 +1429,17 @@ function renderDetail(id) {
       <button class="btn" id="editBtn">✏️ Bearbeiten</button>
       <button class="btn danger" id="delBtn">🗑 Löschen</button>
     </div>
-    ${authorHTML(r)}`;
+    ${authorHTML(r)}
+    <section class="comments">
+      <h2>Kommentare</h2>
+      <div id="commentList"></div>
+      <form class="comment-form" id="commentForm">
+        <textarea id="commentText" rows="1" maxlength="2000" placeholder="Kommentar schreiben…"></textarea>
+        <button class="send" type="submit" aria-label="Senden">➤</button>
+      </form>
+    </section>`;
+  renderComments(r);
+  wireCommentForm(r);
   if (r.servings) {
     $("#minus").onclick = () => { if (detailServings > 1) { detailServings--; renderDetail(id); } };
     $("#plus").onclick = () => { detailServings++; renderDetail(id); };
@@ -1399,6 +1460,98 @@ function renderDetail(id) {
     if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
     await store.del(id); toast("Rezept gelöscht"); go("");
   };
+}
+
+/* ================= Kommentare =================
+   Jeder in der Familie kann unter einem Rezept schreiben, wie in einem Chat.
+   Eigene Kommentare stehen rechts und lassen sich bearbeiten und löschen.
+   Kommentare liegen getrennt vom Rezept: der Ersteller des Rezepts bleibt gleich. */
+let commentDraft = "";
+function fmtWhen(ts) {
+  const d = new Date(ts), now = new Date();
+  const time = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff === 0) return "heute " + time;
+  if (diff === 1) return "gestern " + time;
+  return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: diff > 300 ? "numeric" : undefined }) + " " + time;
+}
+const recipeComments = r => comments.filter(c => c.recipeId === r.id).sort((a, b) => a.created - b.created);
+function renderComments(r) {
+  const me = (myProfile() || {}).id;
+  const list = recipeComments(r);
+  // Alte Notizen (noch nicht übernommen) als erster Kommentar des Rezept-Erstellers.
+  if (r.notes) list.unshift({ id: "", legacy: true, author: r.author, authorName: r.authorName, text: r.notes, created: r.created || 0, updated: r.created || 0 });
+  $("#commentList").innerHTML = list.length ? list.map(c => {
+    const p = members[c.author] || { id: c.author || "?", name: c.authorName || "Unbekannt" };
+    const mine = !!me && c.author === me && !c.legacy;
+    return `
+      <div class="cmt ${mine ? "mine" : ""}">
+        ${avatarHTML(p, 34)}
+        <div class="cmt-body">
+          <div class="cmt-head"><b>${mine ? "Du" : esc(p.name)}</b>${c.created ? ` · ${fmtWhen(c.created)}` : ""}${c.updated > c.created + 1000 ? " · bearbeitet" : ""}</div>
+          <div class="bubble">${esc(c.text)}</div>
+          ${mine ? `<div class="cmt-actions">
+            <button type="button" data-cedit="${esc(c.id)}">Bearbeiten</button>
+            <button type="button" data-cdel="${esc(c.id)}">Löschen</button>
+          </div>` : ""}
+        </div>
+      </div>`;
+  }).join("") : `<p class="cmt-empty">Noch keine Kommentare.</p>`;
+  document.querySelectorAll("[data-cedit]").forEach(b => b.onclick = async () => {
+    const c = comments.find(x => x.id === b.dataset.cedit); if (!c) return;
+    const text = await askDialog({ title: "Kommentar bearbeiten", text: "", input: c.text, multiline: true, okLabel: "Speichern" });
+    if (!text || text === c.text) return;
+    saveComment({ ...c, text, updated: Date.now() }, r);
+  });
+  document.querySelectorAll("[data-cdel]").forEach(b => b.onclick = async () => {
+    const ok = await askDialog({ title: "Kommentar löschen?", text: "Der Kommentar wird für alle gelöscht.", okLabel: "Löschen", danger: true });
+    if (!ok) return;
+    store.delComment(b.dataset.cdel);
+    comments = comments.filter(x => x.id !== b.dataset.cdel);
+    renderComments(r);
+  });
+}
+function saveComment(c, r) {
+  store.putComment(c);
+  comments = comments.filter(x => x.id !== c.id).concat(c);   // sofort anzeigen, auch offline
+  renderComments(r);
+}
+function wireCommentForm(r) {
+  const ta = $("#commentText");
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; };
+  ta.value = commentDraft; grow();
+  ta.oninput = () => { commentDraft = ta.value; grow(); };
+  // Am Computer schickt Enter ab (Umschalt+Enter = neue Zeile), am Handy macht Enter eine neue Zeile.
+  ta.onkeydown = e => {
+    if (e.key === "Enter" && !e.shiftKey && matchMedia("(pointer: fine)").matches) { e.preventDefault(); $("#commentForm").requestSubmit(); }
+  };
+  $("#commentForm").onsubmit = e => {
+    e.preventDefault();
+    const text = ta.value.trim(), me = myProfile();
+    if (!text || !me) return;
+    const now = Date.now();
+    saveComment({ id: uid(), recipeId: r.id, author: me.id, authorName: me.name, text, created: now, updated: now }, r);
+    commentDraft = ""; ta.value = ""; grow();
+    const last = [...document.querySelectorAll("#commentList .cmt")].pop();
+    if (last) last.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+}
+// Alte Notizen einmalig in einen Kommentar umwandeln – das erledigt das Gerät des
+// Rezept-Erstellers (nur dessen Konto darf in seinem Namen kommentieren).
+const migratedNotes = new Set();
+function migrateNotes(r) {
+  const me = myProfile();
+  if (!r.notes || !me || r.author !== me.id || migratedNotes.has(r.id)) return;
+  if (store.mode === "cloud" && !(store._started && store.user())) return;
+  migratedNotes.add(r.id);
+  const when = r.created || Date.now();
+  store.putComment({ id: "n-" + r.id, recipeId: r.id, author: me.id, authorName: me.name, text: r.notes, created: when, updated: when });
+  comments = comments.filter(x => x.id !== "n-" + r.id).concat({ id: "n-" + r.id, recipeId: r.id, author: me.id, authorName: me.name, text: r.notes, created: when, updated: when });
+  const updated = { ...r, notes: "" };   // Ersteller und Datum bleiben unverändert
+  store.put(updated);
+  recipes = recipes.map(x => x.id === r.id ? updated : x);
+  r.notes = "";
 }
 
 // Ersteller des Rezepts: aktuelles Profil, sonst der beim Erstellen gespeicherte Name.
@@ -1467,9 +1620,6 @@ function renderEdit(id) {
       <label>Zubereitung</label>
       <button type="button" class="text-preview" id="stepsPrev"></button>
 
-      <label for="f-notes">Notizen <small>(optional)</small></label>
-      <textarea class="field" id="f-notes" style="min-height:70px" placeholder="z. B. Schmeckt auch mit Birnen.">${esc(r.notes)}</textarea>
-
       <div class="actions"><button class="btn primary full" type="submit">Speichern</button></div>
     </form>`;
 
@@ -1519,7 +1669,7 @@ function renderEdit(id) {
   }
   // Ungespeicherte Änderungen erkennen: aktueller Stand gegen den Stand beim Öffnen.
   const snapshot = () => JSON.stringify([$("#f-title").value, [...draftCats].sort(), $("#f-serv").value,
-    formMinutes(), $("#f-notes").value, draftPhoto, draftIng, draftSteps]);
+    formMinutes(), draftPhoto, draftIng, draftSteps]);
   const initialSnap = snapshot();
   editGuard = { isDirty: () => snapshot() !== initialSnap };
   // Zusätzlicher Verlaufs-Eintrag: "Zurück" landet zuerst hier, damit wir nachfragen können.
@@ -1541,7 +1691,8 @@ function renderEdit(id) {
       ingredients: draftIng.split("\n").map(s => s.trim()).filter(Boolean),
       steps: draftSteps.trim(),
       stepsFormat: 2,
-      notes: $("#f-notes").value.trim(),
+      // Notizen gibt es nicht mehr (jetzt Kommentare); alte bleiben, bis sie übernommen sind.
+      notes: r.notes || "",
       photo: draftPhoto,
       // Ersteller bleibt beim Bearbeiten durch andere erhalten.
       author: r.author || (myProfile() || {}).id || null,
@@ -1679,18 +1830,17 @@ async function installApp() {
 
 /* ================= Beispielrezepte ================= */
 function exampleRecipes() {
-  const note = "Beispielrezept – kannst du bearbeiten oder löschen.";
   return [
     { title: "Spaghetti Bolognese", categories: ["kochen", "nudeln"], servings: 4, minutes: 45, time: "45 Min.",
       ingredients: ["400 g Spaghetti", "500 g Rinderhackfleisch", "1 Zwiebel", "2 Knoblauchzehen", "1 Karotte",
         "2 EL Tomatenmark", "800 g gehackte Tomaten (Dose)", "1 TL Oregano", "Salz und Pfeffer", "Parmesan zum Bestreuen"],
       steps: "Zwiebel, Knoblauch und Karotte fein würfeln.\nHackfleisch in einer großen Pfanne krümelig anbraten.\nGemüse dazugeben und 5 Minuten mitbraten.\nTomatenmark kurz mitrösten, dann die Tomaten und Oregano dazugeben.\nMit Salz und Pfeffer würzen und 25 Minuten leise köcheln lassen.\nSpaghetti nach Packungsanweisung kochen und mit der Soße servieren.",
-      notes: note },
+      notes: "" },
     { title: "Schneller Rührkuchen", categories: ["backen", "kuchen", "vegetarisch"], servings: 12, minutes: 60, time: "1 Std.",
       ingredients: ["250 g weiche Butter", "200 g Zucker", "1 Päckchen Vanillezucker", "4 Eier", "300 g Mehl",
         "1 Päckchen Backpulver", "100 ml Milch", "1 Prise Salz"],
       steps: "Backofen auf 175 °C Ober-/Unterhitze vorheizen, Kastenform fetten.\nButter, Zucker und Vanillezucker cremig rühren.\nEier einzeln unterrühren.\nMehl, Backpulver und Salz mischen und abwechselnd mit der Milch unterrühren.\nTeig in die Form füllen und ca. 50 Minuten backen (Stäbchenprobe).",
-      notes: note }
+      notes: "" }
   ].map(r => cleanRecipe({ ...r, id: uid(), updated: 1 }));
 }
 
@@ -1731,6 +1881,7 @@ async function startApp() {
       await store.start(onRecipes, family);
       store.watchMembers(onMembers);
       store.watchCategories(onCategories);
+      store.watchComments(onComments);
       // Eigenes Profil einmal pro Sammlung für die anderen sichtbar machen.
       if (localStorage.getItem("profileSynced") !== family) saveMyProfile(myProfile());
       if (localStorage.getItem("seedCloud")) {
@@ -1739,6 +1890,7 @@ async function startApp() {
       }
     } else {
       store.watchCategories(onCategories);
+      store.watchComments(onComments);
       await store.start(onRecipes);
       store.watchMembers(onMembers);
     }
