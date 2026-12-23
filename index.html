@@ -635,13 +635,13 @@ function renderWelcome() {
 }
 
 /* ================= Liste ================= */
-// Alle Personen außer mir selbst (dafür gibt es "Meine Rezepte"): Profile + Ersteller von Rezepten.
+// Alle Personen der Sammlung (Profile), dazu Ersteller älterer Rezepte ohne Profil.
 function peopleList() {
-  const me = (myProfile() || {}).id;
   const map = {};
   for (const r of recipes) { const a = authorOf(r); if (a) map[a.id] = a; }
   for (const m of Object.values(members)) map[m.id] = m;
-  delete map[me];
+  const me = myProfile();
+  if (me) map[me.id] = me;
   return Object.values(map).sort((a, b) => a.name.localeCompare(b.name, "de"));
 }
 // Beschriftung + Prüfung für jeden Filter.
@@ -701,10 +701,10 @@ function renderList() {
       <button class="chip more" id="moreChip">${state.showAll ? "－ Weniger" : "＋ Weitere Kategorien"}</button>
     </div>
     ${state.showAll ? `<div class="filter-panel">
-      <h3>Kategorien</h3>
+      <h3>Kategorien:</h3>
       <div class="chips wrap">${catTokens.map(t => chip(t, filterInfo(t).label)).join("")}</div>
-      ${personTokens.length ? `<h3>Personen</h3>
-      <div class="chips wrap">${personTokens.map(t => chip(t, filterInfo(t).label, "person")).join("")}</div>` : ""}
+      <h3>Personen:</h3>
+      <div class="chips wrap">${personTokens.map(t => chip(t, filterInfo(t).label, "person")).join("")}</div>
       <button class="btn full" id="doneChip">Fertig${state.sel.size ? ` – ${shown.length} ${shown.length === 1 ? "Rezept" : "Rezepte"}` : ""}</button>
     </div>` : ""}
     ${shown.length ? `<div class="list">${shown.map(r => {
