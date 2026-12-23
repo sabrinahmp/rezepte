@@ -164,6 +164,9 @@
   .dur-row .field { flex: 1; min-width: 0; text-align: center; padding-left: 6px; padding-right: 6px; }
   .dur-row span { color: var(--muted); font-size: .9rem; }
   .account { max-width: 420px; margin: 0 auto; }
+  .welcome { max-width: 460px; margin: 0 auto; }
+  .install-first { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .install-first .btn { margin-top: 0; }
   .account .field { margin-top: 12px; }
   .pw-wrap { position: relative; }
   .pw-wrap .field { padding-right: 52px; }
@@ -724,7 +727,17 @@ window.addEventListener("hashchange", () => {
 });
 
 function render() {
-  if (!ready) return;
+  if (!ready) {
+    // Eingeloggt, aber noch in keiner Sammlung: Menü und Profil gehen trotzdem.
+    if (noFamily) {
+      const v = location.hash.slice(1).split("/")[0];
+      $("#app").classList.remove("wide");
+      if (v === "menu") return renderMenu();
+      if (v === "profil") return renderProfile();
+      return renderWelcome();
+    }
+    return;
+  }
   const [view, id] = location.hash.slice(1).split("/");
   // Liste und Rezept nutzen auf großen Bildschirmen die ganze Breite, Formulare bleiben schmal.
   $("#app").classList.toggle("wide", !view || view === "r");
@@ -794,8 +807,10 @@ function renderAccount(mode = "register") {
       <button class="btn primary full" type="submit" id="accGo">${reg ? "Konto erstellen" : "Anmelden"}</button>
       <p class="or">${reg ? "Schon ein Konto?" : "Noch kein Konto?"}</p>
       <button type="button" class="btn full" id="accSwitch">${reg ? "Anmelden" : "Konto erstellen"}</button>
+      ${installFirstHTML()}
     </form>`;
   wireEyes();
+  wireInstallFirst();
   $(reg && legacy ? "#accPw" : "#accName").focus();
   $("#accSwitch").onclick = () => renderAccount(reg ? "login" : "register");
   $("#accForm").onsubmit = async e => {
@@ -826,9 +841,17 @@ function setHeader({ title, back, fav, menu, fab }) {
   $("#fab").hidden = !fab;
 }
 
+/* ================= App installieren gleich auf der ersten Seite ================= */
+const installFirstHTML = () => isInstalled() ? "" : `
+  <div class="install-first">
+    <button type="button" class="btn full" id="installFirst">📲 App installieren</button>
+  </div>`;
+const wireInstallFirst = () => { if ($("#installFirst")) $("#installFirst").onclick = installApp; };
+
 /* ================= Erster Start: Sammlung anlegen oder beitreten ================= */
+let noFamily = false;   // eingeloggt, aber noch keiner Sammlung beigetreten
 function renderWelcome() {
-  setHeader({ title: "Rezepte" });
+  setHeader({ title: "Rezepte", menu: store.mode === "cloud" });
   $("#app").innerHTML = `
     <div class="welcome">
       <div class="big">🍲</div>
@@ -840,7 +863,9 @@ function renderWelcome() {
       <p class="or">– oder –</p>
       <button class="btn full" id="createBtn">Neue Rezeptsammlung anlegen</button>
       <p style="font-size:.85rem">Das macht nur <b>eine</b> Person. Danach lädst du die anderen über das Menü ⋮ ein.</p>
+      ${installFirstHTML()}
     </div>`;
+  wireInstallFirst();
   $("#joinBtn").onclick = () => {
     const code = readCodeFromText($("#codeInput").value);
     if (!code) return toast("Das sieht nicht nach einem gültigen Einladungslink aus");
@@ -1001,18 +1026,20 @@ function renderList() {
 function renderMenu() {
   setHeader({ title: "Menü", back: true });
   const me = myProfile() || { id: "", name: "" };
+  const inFamily = !noFamily;   // ohne Sammlung gibt es nur Profil und Installieren
   const item = (id, ico, label) =>
     `<li><button id="${id}"><span class="ico">${ico}</span><span class="lbl">${label}</span><span class="chev">›</span></button></li>`;
   $("#app").innerHTML = `
     <ul class="menu-list">
       <li><button id="mProfile" class="profile-row">${avatarHTML(me, 52)}<span class="lbl">${esc(me.name)}</span><span class="chev">›</span></button></li>
-      ${store.mode === "cloud" ? item("mShare", "👪", "Rezeptsammlung teilen") : ""}
+      ${store.mode === "cloud" && inFamily ? item("mShare", "👪", "Rezeptsammlung teilen") : ""}
       ${isInstalled() ? "" : item("mInstall", "📲", "App installieren")}
-      ${item("mCats", "🏷️", "Kategorien bearbeiten")}
-      ${item("mExport", "💾", "Sicherung speichern")}
-      ${item("mImport", "📥", "Sicherung importieren")}
+      ${inFamily ? item("mCats", "🏷️", "Kategorien bearbeiten") : ""}
+      ${inFamily ? item("mExport", "💾", "Sicherung speichern") : ""}
+      ${inFamily ? item("mImport", "📥", "Sicherung importieren") : ""}
     </ul>`;
   $("#mProfile").onclick = () => go("profil");
+  if (!inFamily) return void ($("#mInstall") && ($("#mInstall").onclick = installApp));
   if ($("#mShare")) $("#mShare").onclick = () => shareOrCopy({
     title: "Familienrezepte",
     text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link in Chrome öffnen und im Menü ⋮ auf „App installieren“ tippen:",
@@ -1631,9 +1658,12 @@ $("#favTop").onclick = () => {
    damit niemand im Chrome-Menü suchen muss. */
 let installPrompt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const refreshMenu = () => { if (ready && location.hash === "#menu") renderMenu(); };
+const refreshMenu = () => { if ((ready || noFamily) && location.hash === "#menu") renderMenu(); };
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; refreshMenu(); });
-window.addEventListener("appinstalled", () => { installPrompt = null; refreshMenu(); toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
+window.addEventListener("appinstalled", () => {
+  installPrompt = null; refreshMenu();
+  document.querySelectorAll(".install-first").forEach(el => el.remove());
+  toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
 async function installApp() {
   if (!installPrompt) {
     const apple = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -1688,7 +1718,8 @@ async function startApp() {
     } else if (!myProfile()) return renderNameSetup(startApp);
     if (store.mode === "cloud") {
       const family = localStorage.getItem("familyCode");
-      if (!family) return renderWelcome();
+      if (!family) { noFamily = true; return render(); }
+      noFamily = false;
       // Die Sammlung im Konto merken, damit sie auf anderen Geräten gleich da ist.
       const acct = myAccount();
       if (acct.family !== family) {
