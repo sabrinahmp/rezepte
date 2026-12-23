@@ -157,6 +157,9 @@
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
   .detail-cols > section > h2:first-child { margin-top: 8px; }
+  .dur-row { display: flex; align-items: center; gap: 6px; }
+  .dur-row .field { flex: 1; min-width: 0; text-align: center; padding-left: 6px; padding-right: 6px; }
+  .dur-row span { color: var(--muted); font-size: .9rem; }
   .account { max-width: 420px; margin: 0 auto; }
   .account .field { margin-top: 12px; }
   .pw-wrap { position: relative; }
@@ -861,7 +864,7 @@ function filterInfo(token) {
     if (p) return { label: `${avatarHTML(p, 22)} ${esc(p.name)}`, name: p.name, person: true, test: r => r.author === id };
   }
   const d = kind === "d" && DURATIONS.find(x => x.id === id);
-  if (d) return { label: "⏱ " + d.label, name: d.label + " dauer zeit", test: r => { const m = timeMinutes(r.time); return m !== null && d.test(m); } };
+  if (d) return { label: "⏱ " + d.label, name: d.label + " dauer zeit", test: r => { const m = recipeMinutes(r); return m !== null && d.test(m); } };
   return null;
 }
 
@@ -888,6 +891,11 @@ function timeMinutes(text) {
   }
   return found ? Math.round(total) : null;
 }
+// Dauer eines Rezepts in Minuten: neues Zahlenfeld, bei älteren Rezepten aus dem Text.
+const recipeMinutes = r => r.minutes > 0 ? r.minutes : timeMinutes(r.time);
+const fmtDuration = m => !m ? "" : [Math.floor(m / 60) ? Math.floor(m / 60) + " Std." : "", m % 60 ? (m % 60) + " Min." : ""].filter(Boolean).join(" ");
+// Anzeige: berechnete Dauer, sonst (nicht lesbarer alter Text) der Text selbst.
+const durationText = r => fmtDuration(recipeMinutes(r)) || String(r.time || "");
 // Suchtext wie "20 min" oder "1 std": Rezepte, die höchstens so lange dauern.
 const queryMinutes = q => /\d/.test(q) && /(min|std|stunde|\dh\b|\sh\b)/.test(q) ? timeMinutes(q) : null;
 
@@ -897,8 +905,8 @@ function matchesQuery(r, q) {
   const a = authorOf(r), max = queryMinutes(q);
   // Zeitangabe gesucht ("20 min"): die berechnete Dauer zählt, nicht der Text.
   if ([r.title, r.ingredients.join(" "), ...recipeCats(r).map(id => categories[id].name), a ? a.name : "",
-    max === null ? r.time : ""].join(" ").toLowerCase().includes(q)) return true;
-  const m = timeMinutes(r.time);
+    max === null ? durationText(r) : ""].join(" ").toLowerCase().includes(q)) return true;
+  const m = recipeMinutes(r);
   return max !== null && m !== null && m <= max;
 }
 
@@ -950,7 +958,7 @@ function renderList() {
     </div>` : ""}
     ${shown.length ? `<div class="list">${shown.map(r => {
       const names = recipeCats(r).map(id => categories[id].name);
-      const meta = [names.slice(0, 2).join(", ") + (names.length > 2 ? " …" : ""), r.time].filter(Boolean).map(esc).join(" · ");
+      const meta = [names.slice(0, 2).join(", ") + (names.length > 2 ? " …" : ""), durationText(r)].filter(Boolean).map(esc).join(" · ");
       return `
       <button class="card" data-id="${esc(r.id)}">
         <div class="ph" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">
@@ -1279,7 +1287,7 @@ function renderDetail(id) {
     <div class="hero${r.photo ? "" : " nophoto"}" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : recipeIcon(r)}</div>
     ${recipeCats(r).length ? `<div class="chips wrap" style="padding-top:0">${recipeCats(r).map(id =>
       `<button class="chip" data-goto="c:${esc(id)}">${catLabel(categories[id])}</button>`).join("")}</div>` : ""}
-    ${r.time ? `<div class="meta"><span>⏱ ${esc(r.time)}</span></div>` : ""}
+    ${durationText(r) ? `<div class="meta"><span>⏱ ${esc(durationText(r))}</span></div>` : ""}
     <div class="detail-cols">
     <section class="col-ing">
     <h2>Zutaten</h2>
@@ -1341,7 +1349,7 @@ function authorHTML(r) {
 function recipeAsText(r, servings) {
   const factor = r.servings ? servings / r.servings : 1;
   const lines = [`🍽️ *${r.title}*`];
-  const info = [r.servings ? `${servings} ${servings === 1 ? "Portion" : "Portionen"}` : "", r.time ? "⏱ " + r.time : ""].filter(Boolean);
+  const info = [r.servings ? `${servings} ${servings === 1 ? "Portion" : "Portionen"}` : "", durationText(r) ? "⏱ " + durationText(r) : ""].filter(Boolean);
   if (info.length) lines.push(info.join(" · "));
   lines.push("", "*Zutaten*");
   for (const l of r.ingredients) { const { q, text } = scaleLine(l, factor); lines.push("• " + (q ? q + " " : "") + text); }
@@ -1355,6 +1363,8 @@ function recipeAsText(r, servings) {
 let draftPhoto = null;
 function renderEdit(id) {
   const r = recipes.find(x => x.id === id) || { title: "", categories: [], servings: 4, time: "", ingredients: [], steps: "", notes: "", photo: null };
+  // Dauer in Stunden + Minuten (ältere Rezepte: aus dem Text berechnet).
+  const dur0 = recipeMinutes(r) || 0, durH = Math.floor(dur0 / 60), durM = dur0 % 60;
   draftPhoto = r.photo;
   const draftCats = new Set(recipeCats(r));
   setHeader({ title: id ? "Rezept bearbeiten" : "Neues Rezept", back: true });
@@ -1375,8 +1385,13 @@ function renderEdit(id) {
       <div class="row">
         <div><label for="f-serv">Portionen</label>
           <input class="field" id="f-serv" type="number" min="1" max="99" value="${r.servings || ""}"></div>
-        <div><label for="f-time">Zeit <small>(optional)</small></label>
-          <input class="field" id="f-time" maxlength="40" value="${esc(r.time)}" placeholder="z. B. 45 Min."></div>
+        <div><label for="f-h">Dauer <small>(optional)</small></label>
+          <div class="dur-row">
+            <input class="field" id="f-h" type="number" inputmode="numeric" min="0" max="99" placeholder="0"
+              value="${durH || ""}" aria-label="Stunden"><span>Std.</span>
+            <input class="field" id="f-m" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="0"
+              value="${durM || ""}" aria-label="Minuten"><span>Min.</span>
+          </div></div>
       </div>
 
       <label>Zutaten</label>
@@ -1431,9 +1446,13 @@ function renderEdit(id) {
     draftPhoto = null; const p = $("#photoPick"); p.style.backgroundImage = ""; p.textContent = "📷 Foto aufnehmen oder auswählen"; $("#photoDel").remove();
   };
 
+  function formMinutes() {
+    const m = (parseInt($("#f-h").value) || 0) * 60 + (parseInt($("#f-m").value) || 0);
+    return m > 0 ? m : null;
+  }
   // Ungespeicherte Änderungen erkennen: aktueller Stand gegen den Stand beim Öffnen.
   const snapshot = () => JSON.stringify([$("#f-title").value, [...draftCats].sort(), $("#f-serv").value,
-    $("#f-time").value, $("#f-notes").value, draftPhoto, draftIng, draftSteps]);
+    formMinutes(), $("#f-notes").value, draftPhoto, draftIng, draftSteps]);
   const initialSnap = snapshot();
   editGuard = { isDirty: () => snapshot() !== initialSnap };
   // Zusätzlicher Verlaufs-Eintrag: "Zurück" landet zuerst hier, damit wir nachfragen können.
@@ -1449,7 +1468,9 @@ function renderEdit(id) {
       categories: [...draftCats, ...(r.categories || []).filter(id => !categories[id])],
       category: undefined,
       servings: parseInt($("#f-serv").value) || null,
-      time: $("#f-time").value.trim(),
+      minutes: formMinutes(),
+      // Zusätzlich als Text, damit auch noch nicht aktualisierte Handys die Dauer anzeigen.
+      time: fmtDuration(formMinutes()),
       ingredients: draftIng.split("\n").map(s => s.trim()).filter(Boolean),
       steps: draftSteps.trim(),
       stepsFormat: 2,
@@ -1505,6 +1526,7 @@ function cleanRecipe(r) {
     categories: Array.isArray(r.categories) ? [...new Set(r.categories.map(String))]
       : r.category ? [slug(r.category)] : [],
     servings: parseInt(r.servings) || null, time: String(r.time || ""),
+    minutes: parseInt(r.minutes) > 0 ? parseInt(r.minutes) : null,
     ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
     steps: String(r.steps || ""), stepsFormat: r.stepsFormat ? 2 : 0,
     notes: String(r.notes || ""), photo: r.photo || null,
@@ -1589,12 +1611,12 @@ async function installApp() {
 function exampleRecipes() {
   const note = "Beispielrezept – kannst du bearbeiten oder löschen.";
   return [
-    { title: "Spaghetti Bolognese", categories: ["kochen", "nudeln"], servings: 4, time: "45 Min.",
+    { title: "Spaghetti Bolognese", categories: ["kochen", "nudeln"], servings: 4, minutes: 45, time: "45 Min.",
       ingredients: ["400 g Spaghetti", "500 g Rinderhackfleisch", "1 Zwiebel", "2 Knoblauchzehen", "1 Karotte",
         "2 EL Tomatenmark", "800 g gehackte Tomaten (Dose)", "1 TL Oregano", "Salz und Pfeffer", "Parmesan zum Bestreuen"],
       steps: "Zwiebel, Knoblauch und Karotte fein würfeln.\nHackfleisch in einer großen Pfanne krümelig anbraten.\nGemüse dazugeben und 5 Minuten mitbraten.\nTomatenmark kurz mitrösten, dann die Tomaten und Oregano dazugeben.\nMit Salz und Pfeffer würzen und 25 Minuten leise köcheln lassen.\nSpaghetti nach Packungsanweisung kochen und mit der Soße servieren.",
       notes: note },
-    { title: "Schneller Rührkuchen", categories: ["backen", "kuchen", "vegetarisch"], servings: 12, time: "60 Min.",
+    { title: "Schneller Rührkuchen", categories: ["backen", "kuchen", "vegetarisch"], servings: 12, minutes: 60, time: "1 Std.",
       ingredients: ["250 g weiche Butter", "200 g Zucker", "1 Päckchen Vanillezucker", "4 Eier", "300 g Mehl",
         "1 Päckchen Backpulver", "100 ml Milch", "1 Prise Salz"],
       steps: "Backofen auf 175 °C Ober-/Unterhitze vorheizen, Kastenform fetten.\nButter, Zucker und Vanillezucker cremig rühren.\nEier einzeln unterrühren.\nMehl, Backpulver und Salz mischen und abwechselnd mit der Milch unterrühren.\nTeig in die Form füllen und ca. 50 Minuten backen (Stäbchenprobe).",
