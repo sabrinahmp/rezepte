@@ -860,14 +860,46 @@ function filterInfo(token) {
     const p = members[id] || authorOf(recipes.find(r => r.author === id));
     if (p) return { label: `${avatarHTML(p, 22)} ${esc(p.name)}`, name: p.name, person: true, test: r => r.author === id };
   }
+  const d = kind === "d" && DURATIONS.find(x => x.id === id);
+  if (d) return { label: "⏱ " + d.label, name: d.label + " dauer zeit", test: r => { const m = timeMinutes(r.time); return m !== null && d.test(m); } };
   return null;
 }
-// Freitext-Suche: Name, Zutaten, Kategorien und Ersteller.
+
+/* ================= Dauer =================
+   Die Dauer ist freier Text ("45 Min.", "1 Std. 30 Min.", "1,5 h", "30–40 Min.").
+   Daraus wird die Zeit in Minuten berechnet (bei "von–bis" zählt der höhere Wert). */
+const DURATIONS = [
+  { id: "15", label: "Bis 15 Min.", test: m => m <= 15 },
+  { id: "30", label: "15–30 Min.", test: m => m > 15 && m <= 30 },
+  { id: "60", label: "30–60 Min.", test: m => m > 30 && m <= 60 },
+  { id: "120", label: "1–2 Std.", test: m => m > 60 && m <= 120 },
+  { id: "lang", label: "Über 2 Std.", test: m => m > 120 }
+];
+function timeMinutes(text) {
+  const s = String(text || "").toLowerCase().replace(/,/g, ".")
+    .replace(/(\d)?\s*½/g, (_, d) => (d || "0") + ".5").replace(/(\d)?\s*¼/g, (_, d) => (d || "0") + ".25")
+    .replace(/(\d)?\s*¾/g, (_, d) => (d || "0") + ".75");
+  const re = /(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?\s*(stunden|stunde|std|h|minuten|min|m)?(?![a-zäöü])/g;
+  let total = 0, found = false;
+  for (const m of s.matchAll(re)) {
+    const n = parseFloat(m[2] || m[1]);
+    total += /^(stunden|stunde|std|h)$/.test(m[3] || "") ? n * 60 : n;
+    found = true;
+  }
+  return found ? Math.round(total) : null;
+}
+// Suchtext wie "20 min" oder "1 std": Rezepte, die höchstens so lange dauern.
+const queryMinutes = q => /\d/.test(q) && /(min|std|stunde|\dh\b|\sh\b)/.test(q) ? timeMinutes(q) : null;
+
+// Freitext-Suche: Name, Zutaten, Kategorien, Ersteller und Dauer.
 function matchesQuery(r, q) {
   if (!q) return true;
-  const a = authorOf(r);
-  return [r.title, r.ingredients.join(" "), ...recipeCats(r).map(id => categories[id].name), a ? a.name : ""]
-    .join(" ").toLowerCase().includes(q);
+  const a = authorOf(r), max = queryMinutes(q);
+  // Zeitangabe gesucht ("20 min"): die berechnete Dauer zählt, nicht der Text.
+  if ([r.title, r.ingredients.join(" "), ...recipeCats(r).map(id => categories[id].name), a ? a.name : "",
+    max === null ? r.time : ""].join(" ").toLowerCase().includes(q)) return true;
+  const m = timeMinutes(r.time);
+  return max !== null && m !== null && m <= max;
 }
 
 function renderList() {
@@ -885,15 +917,19 @@ function renderList() {
     `<button class="chip ${state.sel.has(token) ? "on" : ""} ${extra}" data-token="${esc(token)}">${label}</button>`;
   const catTokens = catList().map(c => "c:" + c.id);
   const personTokens = peopleList().map(p => "p:" + p.id);
+  const durTokens = DURATIONS.map(d => "d:" + d.id);
   // Ausgewählte weitere Filter bleiben in der oberen Zeile sichtbar.
   const selectedExtra = [...state.sel].filter(t => t !== "fav" && t !== "mine");
-  // Passende Kategorien/Personen zum Suchtext als Vorschlag zum Antippen.
-  const suggestions = q ? [...catTokens, ...personTokens]
-    .filter(t => !state.sel.has(t) && filterInfo(t).name.toLowerCase().includes(q)) : [];
+  // Passende Kategorien/Dauer/Personen zum Suchtext als Vorschlag zum Antippen.
+  // Bei "20 min" o. Ä. wird der passende Zeitbereich vorgeschlagen.
+  const qMin = queryMinutes(q);
+  const suggestions = q ? [...catTokens, ...durTokens, ...personTokens]
+    .filter(t => !state.sel.has(t) && (filterInfo(t).name.toLowerCase().includes(q)
+      || (qMin !== null && t.startsWith("d:") && DURATIONS.find(d => "d:" + d.id === t).test(qMin)))) : [];
   const personCls = t => t.startsWith("p:") ? "person" : "";
 
   $("#app").innerHTML = `
-    <input class="search" id="search" type="search" placeholder="🔍 Rezept, Zutat, Kategorie oder Person…" value="${esc(state.query)}">
+    <input class="search" id="search" type="search" placeholder="🔍 Rezept, Zutat, Kategorie, Dauer…" value="${esc(state.query)}">
     ${suggestions.length ? `<div class="chips suggest">${suggestions.map(t =>
       chip(t, "＋ " + filterInfo(t).label, personCls(t))).join("")}</div>` : ""}
     <div class="chips wrap main-chips">
@@ -906,6 +942,8 @@ function renderList() {
     ${state.showAll ? `<div class="filter-panel">
       <h3>Kategorien:</h3>
       <div class="chips wrap">${catTokens.map(t => chip(t, filterInfo(t).label)).join("")}</div>
+      <h3>Dauer:</h3>
+      <div class="chips wrap">${durTokens.map(t => chip(t, filterInfo(t).label)).join("")}</div>
       <h3>Personen:</h3>
       <div class="chips wrap">${personTokens.map(t => chip(t, filterInfo(t).label, "person")).join("")}</div>
       <button class="btn full" id="doneChip">Fertig${state.sel.size ? ` – ${shown.length} ${shown.length === 1 ? "Rezept" : "Rezepte"}` : ""}</button>
