@@ -138,13 +138,13 @@
   .cat-list .ico { width: 32px; text-align: center; font-size: 1.3rem; }
   .cat-list .lbl { flex: 1; }
   .cat-list .icon-btn { font-size: 1.2rem; width: auto; flex: none; padding: 8px; gap: 0; }
-  .dialog-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45);
+  .dialog-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.45);
     display: grid; place-items: center; padding: 20px; }
   .dialog { background: var(--card); border-radius: 16px; padding: 20px; width: 100%; max-width: 380px;
     box-shadow: 0 10px 40px rgba(0,0,0,.3); }
   .dialog h3 { margin: 0 0 12px; font-size: 1.15rem; }
   .dialog p { color: var(--muted); margin: 12px 0 0; }
-  .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+  .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
   .welcome { text-align: center; padding: 24px 8px; }
   .welcome .big { font-size: 4rem; }
   .welcome p { color: var(--muted); }
@@ -764,7 +764,8 @@ function renderMenu() {
 /* ================= Bestätigungsfenster =================
    Zeigt eine Frage mit "Abbrechen" und "Fortfahren", optional mit Eingabefeld.
    Ergebnis: null = abgebrochen, sonst true bzw. der eingegebene Text.            */
-function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false }) {
+// Linker Knopf → false, Tippen daneben → null (nichts tun).
+function askDialog({ title, text, input, okLabel = "Fortfahren", cancelLabel = "Abbrechen", danger = false }) {
   return new Promise(resolve => {
     const wrap = document.createElement("div");
     wrap.className = "dialog-backdrop";
@@ -774,7 +775,7 @@ function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false 
         ${input !== undefined ? `<input class="field" maxlength="40" required value="${esc(input)}">` : ""}
         <p>${esc(text)}</p>
         <div class="dialog-actions">
-          <button type="button" class="btn" data-cancel>Abbrechen</button>
+          <button type="button" class="btn" data-cancel>${esc(cancelLabel)}</button>
           <button type="submit" class="btn ${danger ? "danger" : "primary"}">${esc(okLabel)}</button>
         </div>
       </form>`;
@@ -782,7 +783,7 @@ function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false 
     const field = wrap.querySelector("input");
     if (field) { field.focus(); field.select(); }
     const close = val => { wrap.remove(); resolve(val); };
-    wrap.querySelector("[data-cancel]").onclick = () => close(null);
+    wrap.querySelector("[data-cancel]").onclick = () => close(false);
     wrap.onclick = e => { if (e.target === wrap) close(null); };
     wrap.querySelector("form").onsubmit = e => {
       e.preventDefault();
@@ -793,15 +794,18 @@ function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false 
 }
 
 /* ================= Vollbild-Editor für Zutaten / Zubereitung =================
-   Öffnet sich über dem Formular. "Fertig", der Zurück-Pfeil und die Zurück-Taste
-   des Handys übernehmen den Text. Mit listTools gibt es Knöpfe für Listen.       */
+   Öffnet sich über dem Formular. "Fertig" übernimmt den Text. Der Zurück-Pfeil und
+   die Zurück-Taste des Handys fragen bei Änderungen, ob gespeichert oder verworfen
+   werden soll. Mit listTools gibt es Knöpfe für Listen.                          */
+const UNSAVED = { title: "Ungespeicherte Änderungen", text: "Möchtest du die Änderungen speichern?",
+  okLabel: "Änderungen speichern", cancelLabel: "Änderungen verwerfen" };
 function openTextEditor({ title, value, placeholder, listTools }) {
   return new Promise(resolve => {
     const wrap = document.createElement("div");
     wrap.className = "editor";
     wrap.innerHTML = `
       <div class="editor-head">
-        <button class="icon-btn" data-done aria-label="Zurück">←</button>
+        <button class="icon-btn" data-back aria-label="Zurück">←</button>
         <h2>${esc(title)}</h2>
         <button class="editor-done" data-done>Fertig</button>
       </div>
@@ -817,21 +821,31 @@ function openTextEditor({ title, value, placeholder, listTools }) {
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
 
+    const initial = ta.value;
     let closed = false;
-    const finish = fromBack => {
+    const finish = (fromBack, text) => {
       if (closed) return;
       closed = true;
       window.removeEventListener("popstate", onPop);
       wrap.remove();
       document.body.classList.remove("no-scroll");
       if (!fromBack) history.back();   // den Eintrag für "Zurück" wieder entfernen
-      resolve(ta.value.replace(/\s+$/, ""));
+      resolve(text.replace(/\s+$/, ""));
+    };
+    // Zurück ohne "Fertig": bei Änderungen nachfragen.
+    const leave = async fromBack => {
+      if (ta.value === initial) return finish(fromBack, initial);
+      if (fromBack) history.pushState({ editor: true }, "");   // erst einmal im Editor bleiben
+      const save = await askDialog(UNSAVED);
+      if (save === null) return;                               // daneben getippt: weiter bearbeiten
+      finish(false, save ? ta.value : initial);
     };
     // Zurück-Taste des Handys schließt nur den Editor, nicht das ganze Formular.
     history.pushState({ editor: true }, "");
-    const onPop = () => finish(true);
+    const onPop = e => { if (!(e.state && e.state.editor)) leave(true); };
     window.addEventListener("popstate", onPop);
-    wrap.querySelectorAll("[data-done]").forEach(b => b.onclick = () => finish(false));
+    wrap.querySelector("[data-back]").onclick = () => leave(false);
+    wrap.querySelector("[data-done]").onclick = () => finish(false, ta.value);
 
     if (listTools) {
       wrap.querySelectorAll("[data-list]").forEach(b => {
@@ -1138,6 +1152,14 @@ function renderEdit(id) {
     draftPhoto = null; const p = $("#photoPick"); p.style.backgroundImage = ""; p.textContent = "📷 Foto aufnehmen oder auswählen"; $("#photoDel").remove();
   };
 
+  // Ungespeicherte Änderungen erkennen: aktueller Stand gegen den Stand beim Öffnen.
+  const snapshot = () => JSON.stringify([$("#f-title").value, [...draftCats].sort(), $("#f-serv").value,
+    $("#f-time").value, $("#f-notes").value, draftPhoto, draftIng, draftSteps]);
+  const initialSnap = snapshot();
+  editGuard = { isDirty: () => snapshot() !== initialSnap };
+  // Zusätzlicher Verlaufs-Eintrag: "Zurück" landet zuerst hier, damit wir nachfragen können.
+  if (!(history.state && history.state.guard)) history.pushState({ guard: true }, "");
+
   $("#form").onsubmit = async e => {
     e.preventDefault();
     const rec = cleanRecipe({
@@ -1164,9 +1186,37 @@ function renderEdit(id) {
     recipes = recipes.filter(x => x.id !== rec.id).concat(rec);
     detailId = null;
     toast("Gespeichert");
-    history.replaceState(null, "", "#r/" + rec.id);
-    render();
+    leaveEdit("r/" + rec.id);
   };
+}
+
+/* ================= Formular verlassen =================
+   Zurück-Pfeil oder Zurück-Taste im Rezept-Formular: ohne Änderungen einfach zurück,
+   mit Änderungen fragen: verwerfen oder speichern.                               */
+let editGuard = null;
+window.addEventListener("popstate", async e => {
+  // Nur reagieren, wenn der Schutz-Eintrag des Formulars verlassen wurde
+  // (nicht beim Öffnen/Schließen des Vollbild-Editors).
+  if (!editGuard || document.querySelector(".editor") || (e.state && (e.state.guard || e.state.editor))) return;
+  if (document.querySelector(".dialog-backdrop")) { history.pushState({ guard: true }, ""); return; }
+  if (!editGuard.isDirty()) { editGuard = null; history.back(); return; }
+  history.pushState({ guard: true }, "");   // vorerst im Formular bleiben
+  const save = await askDialog(UNSAVED);
+  if (save === null) return;               // daneben getippt: weiter bearbeiten
+  if (save) $("#form").requestSubmit();
+  else leaveEdit(null);
+});
+// Formular verlassen (zwei Verlaufs-Einträge zurück) und danach ggf. eine Seite öffnen.
+function leaveEdit(target) {
+  editGuard = null;
+  if (target) {
+    const arrive = () => {
+      window.removeEventListener("hashchange", arrive);
+      if (location.hash !== "#" + target) go(target);
+    };
+    window.addEventListener("hashchange", arrive);
+  }
+  history.go(-2);
 }
 
 // Einheitliches Format (Firebase mag keine fehlenden Felder).
@@ -1309,6 +1359,8 @@ async function startApp() {
   }
 }
 
+// Nach einem Neuladen nie mitten in einem Formular starten (der Verlauf dafür fehlt dann).
+if (/^#(edit|profil)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
 startApp();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
