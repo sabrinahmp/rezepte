@@ -25,5 +25,14 @@ service cloud.firestore {
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40;
     }
+    // Gemeinsame Kategorien der Familie (anlegen, umbenennen, löschen).
+    match /familien/{familie}/kategorien/{kategorie} {
+      allow read, delete: if familie.size() >= 16;
+      allow create, update: if familie.size() >= 16
+        && request.resource.data.id == kategorie
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+    }
   }
 }

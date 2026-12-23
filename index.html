@@ -31,9 +31,15 @@
   .chip { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
     padding: 6px 14px; cursor: pointer; }
   .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .chips.people { padding-top: 0; }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; }
+  .chips.suggest { padding-bottom: 0; }
+  .chips.suggest .chip { border-style: dashed; }
   .chip.person { display: flex; align-items: center; gap: 8px; padding: 4px 14px 4px 4px; }
   .chip.person.on .avatar { box-shadow: 0 0 0 2px #fff; }
+  .chip.more { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .filter-panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 4px 14px 14px; margin-bottom: 14px; }
+  .filter-panel h3 { font-size: .95rem; margin: 12px 0 0; color: var(--muted); }
+  .filter-panel .chips { padding: 8px 0; }
 
   .list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
@@ -102,6 +108,19 @@
   .author .chev { color: var(--muted); font-size: 1.3rem; }
   .author small { display: block; color: var(--muted); font-size: .8rem; }
   .author b { font-weight: 600; }
+  .cat-add { display: flex; gap: 8px; margin-bottom: 16px; }
+  .cat-add .field { flex: 1; }
+  .cat-list li { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; }
+  .cat-list .ico { width: 32px; text-align: center; font-size: 1.3rem; }
+  .cat-list .lbl { flex: 1; }
+  .cat-list .icon-btn { font-size: 1.2rem; width: auto; flex: none; padding: 8px; gap: 0; }
+  .dialog-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45);
+    display: grid; place-items: center; padding: 20px; }
+  .dialog { background: var(--card); border-radius: 16px; padding: 20px; width: 100%; max-width: 380px;
+    box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+  .dialog h3 { margin: 0 0 12px; font-size: 1.15rem; }
+  .dialog p { color: var(--muted); margin: 12px 0 0; }
+  .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
   .welcome { text-align: center; padding: 24px 8px; }
   .welcome .big { font-size: 4rem; }
   .welcome p { color: var(--muted); }
@@ -129,11 +148,26 @@
 import { firebaseConfig } from "./firebase-config.js";
 const FIREBASE = "https://www.gstatic.com/firebasejs/13.5.1/";
 
-const CATEGORIES = [
+/* ================= Kategorien =================
+   Die Kategorien gehören der ganzen Familie (in Firebase gespeichert) und können im
+   Menü bearbeitet werden. Jede Kategorie hat eine feste Kennung (id), damit beim
+   Umbenennen alle Rezepte ihre Kategorie behalten. Ein Rezept kann mehrere haben.   */
+const DEFAULT_CATEGORIES = [
   ["Kochen", "🍲"], ["Backen", "🥐"], ["Kuchen", "🎂"], ["Dessert", "🍮"], ["Salat", "🥗"],
-  ["Suppe", "🥣"], ["Frühstück", "🍳"], ["Getränk", "🥤"], ["Sonstiges", "🍽️"]
+  ["Suppe", "🥣"], ["Frühstück", "🍳"], ["Getränk", "🥤"], ["Nudeln", "🍝"], ["Reis", "🍚"],
+  ["Kartoffeln", "🥔"], ["Vegetarisch", "🥕"], ["Vegan", "🌱"], ["Sonstiges", "🍽️"]
 ];
-const catIcon = c => (CATEGORIES.find(x => x[0] === c) || CATEGORIES[CATEGORIES.length - 1])[1];
+const slug = name => String(name).toLowerCase()
+  .replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const defaultCategories = () => DEFAULT_CATEGORIES.map(([name, icon]) => ({ id: slug(name), name, icon }));
+let categories = {};
+const catList = () => Object.values(categories).sort((a, b) => a.name.localeCompare(b.name, "de"));
+// Kategorien eines Rezepts (alte Rezepte hatten nur eine, als Namen gespeichert).
+const recipeCats = r => (Array.isArray(r.categories) ? r.categories : r.category ? [slug(r.category)] : [])
+  .filter(id => categories[id]);
+const recipeIcon = r => (categories[recipeCats(r)[0]] || {}).icon || "🍽️";
+const catLabel = c => (c.icon ? c.icon + " " : "") + esc(c.name);
 
 /* ================= Speicher =================
    Zwei Varianten mit derselben Schnittstelle:
@@ -181,7 +215,17 @@ const localStore = {
   },
   // Ohne gemeinsame Sammlung gibt es nur das eigene Profil.
   watchMembers(onMembers) { this._onMembers = onMembers; const p = myProfile(); onMembers(p ? [p] : []); },
-  putMember(m) { if (this._onMembers) this._onMembers([m]); }
+  putMember(m) { if (this._onMembers) this._onMembers([m]); },
+  _cats() { try { return JSON.parse(localStorage.getItem("categories")); } catch { return null; } },
+  _saveCats(list) { localStorage.setItem("categories", JSON.stringify(list)); this._onCats(list); },
+  watchCategories(onCats) {
+    this._onCats = onCats;
+    let list = this._cats();
+    if (!list) { list = defaultCategories(); localStorage.setItem("categories", JSON.stringify(list)); }
+    onCats(list);
+  },
+  putCategory(c) { this._saveCats((this._cats() || []).filter(x => x.id !== c.id).concat(c)); },
+  delCategory(id) { this._saveCats((this._cats() || []).filter(x => x.id !== id)); }
 };
 
 const cloudStore = {
@@ -197,6 +241,8 @@ const cloudStore = {
     this._fs = fs;
     this._col = fs.collection(db, "familien", family, "rezepte");
     this._members = fs.collection(db, "familien", family, "mitglieder");
+    this._catsCol = fs.collection(db, "familien", family, "kategorien");
+    this._family = family;
     fs.onSnapshot(this._col,
       snap => onChange(snap.docs.map(d => d.data())),
       err => {
@@ -224,6 +270,32 @@ const cloudStore = {
       console.error(e);
       toast("Profil konnte nicht gespeichert werden: " + e.code);
     });
+  },
+  // Gemeinsame Kategorien. Gibt es noch keine (neue Sammlung oder erstes Update),
+  // werden die Standard-Kategorien angelegt – mit festen Kennungen, damit auch
+  // mehrere Handys gleichzeitig keine doppelten anlegen.
+  watchCategories(onCats) {
+    const seededKey = "catsSeeded:" + this._family;
+    this._fs.onSnapshot(this._catsCol, { includeMetadataChanges: false },
+      snap => {
+        if (snap.empty && !snap.metadata.fromCache && !localStorage.getItem(seededKey)) {
+          localStorage.setItem(seededKey, "1");
+          defaultCategories().forEach(c => this.putCategory(c));
+          return;
+        }
+        if (!snap.empty) localStorage.setItem(seededKey, "1");
+        onCats(snap.docs.map(d => d.data()));
+      },
+      err => {
+        console.error("Kategorien nicht lesbar:", err.code);
+        onCats(defaultCategories());   // Notlösung, damit die App benutzbar bleibt
+      });
+  },
+  putCategory(c) {
+    this._fs.setDoc(this._fs.doc(this._catsCol, c.id), c).catch(e => toast("Kategorie konnte nicht gespeichert werden: " + e.code));
+  },
+  delCategory(id) {
+    this._fs.deleteDoc(this._fs.doc(this._catsCol, id)).catch(e => toast("Kategorie konnte nicht gelöscht werden: " + e.code));
   }
 };
 
@@ -381,7 +453,9 @@ async function shareOrCopy(data, copiedMsg) {
 /* ================= Zustand & Navigation ================= */
 let recipes = [];
 let ready = false;
-const state = { query: "", cat: "Alle", onlyFav: false, author: null };
+// Filter: mehrere gleichzeitig möglich, ein Rezept muss ALLE erfüllen.
+// "fav" = Favoriten, "mine" = Meine Rezepte, "c:<id>" = Kategorie, "p:<id>" = Person
+const state = { query: "", sel: new Set(), showAll: false };
 
 function go(hash) { location.hash = hash; }
 window.addEventListener("hashchange", () => {
@@ -403,7 +477,15 @@ function render() {
   if (view === "edit") return renderEdit(id);
   if (view === "menu") return renderMenu();
   if (view === "profil") return renderProfile();
+  if (view === "kategorien") return renderCategories();
   renderList();
+}
+function onCategories(list) {
+  categories = {};
+  for (const c of list) if (c && c.id && c.name) categories[c.id] = c;
+  if (!ready || location.hash.startsWith("#edit") || location.hash.startsWith("#profil")) return;
+  if (!location.hash.slice(1) && document.activeElement === $("#search")) return;
+  if (!document.querySelector(".dialog-backdrop")) render();
 }
 
 // Neue Daten aus der gemeinsamen Sammlung: neu zeichnen, aber nie ein offenes Formular überschreiben.
@@ -479,50 +561,102 @@ function renderWelcome() {
 }
 
 /* ================= Liste ================= */
+// Alle Personen außer mir selbst (dafür gibt es "Meine Rezepte"): Profile + Ersteller von Rezepten.
+function peopleList() {
+  const me = (myProfile() || {}).id;
+  const map = {};
+  for (const r of recipes) { const a = authorOf(r); if (a) map[a.id] = a; }
+  for (const m of Object.values(members)) map[m.id] = m;
+  delete map[me];
+  return Object.values(map).sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+// Beschriftung + Prüfung für jeden Filter.
+function filterInfo(token) {
+  if (token === "fav") return { label: "♥ Favoriten", test: r => isFav(r.id) };
+  if (token === "mine") {
+    const me = (myProfile() || {}).id;
+    return { label: "👤 Meine Rezepte", test: r => !!me && r.author === me };
+  }
+  const [kind, id] = [token.slice(0, 1), token.slice(2)];
+  if (kind === "c" && categories[id]) return { label: catLabel(categories[id]), name: categories[id].name, test: r => recipeCats(r).includes(id) };
+  if (kind === "p") {
+    const p = members[id] || authorOf(recipes.find(r => r.author === id));
+    if (p) return { label: `${avatarHTML(p, 22)} ${esc(p.name)}`, name: p.name, person: true, test: r => r.author === id };
+  }
+  return null;
+}
+// Freitext-Suche: Name, Zutaten, Kategorien und Ersteller.
+function matchesQuery(r, q) {
+  if (!q) return true;
+  const a = authorOf(r);
+  return [r.title, r.ingredients.join(" "), ...recipeCats(r).map(id => categories[id].name), a ? a.name : ""]
+    .join(" ").toLowerCase().includes(q);
+}
+
 function renderList() {
   setHeader({ title: "Familienrezepte", menu: true, fab: true });
+  // Filter entfernen, deren Kategorie/Person es nicht mehr gibt.
+  for (const t of [...state.sel]) if (!filterInfo(t)) state.sel.delete(t);
   const q = state.query.trim().toLowerCase();
+  const tests = [...state.sel].map(t => filterInfo(t).test);
   const shown = recipes
-    .filter(r => state.cat === "Alle" || r.category === state.cat)
-    .filter(r => !state.onlyFav || isFav(r.id))
-    .filter(r => !state.author || r.author === state.author)
-    .filter(r => !q || r.title.toLowerCase().includes(q) || r.ingredients.join(" ").toLowerCase().includes(q))
+    .filter(r => tests.every(test => test(r)))
+    .filter(r => matchesQuery(r, q))
     .sort((a, b) => a.title.localeCompare(b.title, "de"));
 
-  const usedCats = CATEGORIES.filter(([c]) => recipes.some(r => r.category === c));
-  // Personen, von denen es Rezepte gibt – jede Person ist ein eigener Filter.
-  const people = [...new Set(recipes.map(r => r.author).filter(Boolean))]
-    .map(id => authorOf(recipes.find(r => r.author === id)))
-    .filter(Boolean)
-    .sort((a, b) => a.name.localeCompare(b.name, "de"));
-  if (state.author && !people.some(p => p.id === state.author)) state.author = null;
+  const chip = (token, label, extra = "") =>
+    `<button class="chip ${state.sel.has(token) ? "on" : ""} ${extra}" data-token="${esc(token)}">${label}</button>`;
+  const catTokens = catList().map(c => "c:" + c.id);
+  const personTokens = peopleList().map(p => "p:" + p.id);
+  // Ausgewählte weitere Filter bleiben in der oberen Zeile sichtbar.
+  const selectedExtra = [...state.sel].filter(t => t !== "fav" && t !== "mine");
+  // Passende Kategorien/Personen zum Suchtext als Vorschlag zum Antippen.
+  const suggestions = q ? [...catTokens, ...personTokens]
+    .filter(t => !state.sel.has(t) && filterInfo(t).name.toLowerCase().includes(q)) : [];
+  const personCls = t => t.startsWith("p:") ? "person" : "";
+
   $("#app").innerHTML = `
-    <input class="search" id="search" type="search" placeholder="🔍 Rezept oder Zutat suchen…" value="${esc(state.query)}">
-    <div class="chips">
-      <button class="chip ${state.onlyFav ? "on" : ""}" data-fav>♥ Favoriten</button>
-      ${[["Alle", ""], ...usedCats].map(([c, i]) =>
-        `<button class="chip ${state.cat === c ? "on" : ""}" data-cat="${c}">${i} ${c}</button>`).join("")}
+    <input class="search" id="search" type="search" placeholder="🔍 Rezept, Zutat, Kategorie oder Person…" value="${esc(state.query)}">
+    ${suggestions.length ? `<div class="chips suggest">${suggestions.map(t =>
+      chip(t, "＋ " + filterInfo(t).label, personCls(t))).join("")}</div>` : ""}
+    <div class="chips wrap main-chips">
+      <button class="chip ${state.sel.size ? "" : "on"}" id="allChip">Alle</button>
+      ${chip("fav", "♥ Favoriten")}
+      ${chip("mine", "👤 Meine Rezepte")}
+      ${selectedExtra.map(t => chip(t, filterInfo(t).label, personCls(t))).join("")}
+      <button class="chip more" id="moreChip">${state.showAll ? "－ Weniger" : "＋ Weitere Kategorien"}</button>
     </div>
-    ${people.length ? `<div class="chips people">
-      ${people.map(p => `<button class="chip person ${state.author === p.id ? "on" : ""}" data-author="${esc(p.id)}">${avatarHTML(p, 24)} ${esc(p.name)}</button>`).join("")}
+    ${state.showAll ? `<div class="filter-panel">
+      <h3>Kategorien</h3>
+      <div class="chips wrap">${catTokens.map(t => chip(t, filterInfo(t).label)).join("")}</div>
+      ${personTokens.length ? `<h3>Personen</h3>
+      <div class="chips wrap">${personTokens.map(t => chip(t, filterInfo(t).label, "person")).join("")}</div>` : ""}
+      <button class="btn full" id="doneChip">Fertig${state.sel.size ? ` – ${shown.length} ${shown.length === 1 ? "Rezept" : "Rezepte"}` : ""}</button>
     </div>` : ""}
-    ${shown.length ? `<div class="list">${shown.map(r => `
+    ${shown.length ? `<div class="list">${shown.map(r => {
+      const names = recipeCats(r).map(id => categories[id].name);
+      const meta = [names.slice(0, 2).join(", ") + (names.length > 2 ? " …" : ""), r.time].filter(Boolean).map(esc).join(" · ");
+      return `
       <button class="card" data-id="${esc(r.id)}">
         <div class="ph" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">
-          ${r.photo ? "" : catIcon(r.category)}${isFav(r.id) ? '<span class="fav">❤️</span>' : ""}
+          ${r.photo ? "" : recipeIcon(r)}${isFav(r.id) ? '<span class="fav">❤️</span>' : ""}
         </div>
         <div class="t">${esc(r.title)}</div>
-        <div class="m">${esc(r.category)}${r.time ? " · " + esc(r.time) : ""}</div>
-      </button>`).join("")}</div>`
+        <div class="m">${meta}</div>
+      </button>`; }).join("")}</div>`
     : `<div class="empty">${recipes.length ? "Keine passenden Rezepte gefunden." : "Noch keine Rezepte.<br>Tippe auf <b>+</b>, um das erste Rezept einzutragen."}</div>`}
   `;
   const s = $("#search");
   s.oninput = () => { state.query = s.value; const pos = s.selectionStart; renderList(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); };
-  document.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { state.cat = b.dataset.cat; renderList(); });
-  document.querySelector("[data-fav]").onclick = () => { state.onlyFav = !state.onlyFav; renderList(); };
-  document.querySelectorAll("[data-author]").forEach(b => b.onclick = () => {
-    state.author = state.author === b.dataset.author ? null : b.dataset.author; renderList();
+  document.querySelectorAll("[data-token]").forEach(b => b.onclick = () => {
+    const t = b.dataset.token;
+    if (b.closest(".suggest")) { state.sel.add(t); state.query = ""; }   // Vorschlag übernehmen
+    else state.sel.has(t) ? state.sel.delete(t) : state.sel.add(t);
+    renderList();
   });
+  $("#allChip").onclick = () => { state.sel.clear(); state.query = ""; renderList(); };
+  $("#moreChip").onclick = () => { state.showAll = !state.showAll; renderList(); };
+  if ($("#doneChip")) $("#doneChip").onclick = () => { state.showAll = false; renderList(); };
   document.querySelectorAll(".card").forEach(b => b.onclick = () => go("r/" + b.dataset.id));
 }
 
@@ -537,6 +671,7 @@ function renderMenu() {
       <li><button id="mProfile" class="profile-row">${avatarHTML(me, 52)}<span class="lbl">${esc(me.name)}</span><span class="chev">›</span></button></li>
       ${store.mode === "cloud" ? item("mShare", "👪", "Rezeptsammlung teilen") : ""}
       ${isInstalled() ? "" : item("mInstall", "📲", "App installieren")}
+      ${item("mCats", "🏷️", "Kategorien bearbeiten")}
       ${item("mExport", "💾", "Sicherung speichern")}
       ${item("mImport", "📥", "Sicherung importieren")}
     </ul>`;
@@ -547,8 +682,91 @@ function renderMenu() {
     url: inviteLink()
   }, "Einladungslink kopiert");
   if ($("#mInstall")) $("#mInstall").onclick = installApp;
+  $("#mCats").onclick = () => go("kategorien");
   $("#mExport").onclick = exportData;
   $("#mImport").onclick = () => $("#importFile").click();
+}
+
+/* ================= Bestätigungsfenster =================
+   Zeigt eine Frage mit "Abbrechen" und "Fortfahren", optional mit Eingabefeld.
+   Ergebnis: null = abgebrochen, sonst true bzw. der eingegebene Text.            */
+function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false }) {
+  return new Promise(resolve => {
+    const wrap = document.createElement("div");
+    wrap.className = "dialog-backdrop";
+    wrap.innerHTML = `
+      <form class="dialog" role="dialog" aria-modal="true">
+        <h3>${esc(title)}</h3>
+        ${input !== undefined ? `<input class="field" maxlength="40" required value="${esc(input)}">` : ""}
+        <p>${esc(text)}</p>
+        <div class="dialog-actions">
+          <button type="button" class="btn" data-cancel>Abbrechen</button>
+          <button type="submit" class="btn ${danger ? "danger" : "primary"}">${esc(okLabel)}</button>
+        </div>
+      </form>`;
+    document.body.appendChild(wrap);
+    const field = wrap.querySelector("input");
+    if (field) { field.focus(); field.select(); }
+    const close = val => { wrap.remove(); resolve(val); };
+    wrap.querySelector("[data-cancel]").onclick = () => close(null);
+    wrap.onclick = e => { if (e.target === wrap) close(null); };
+    wrap.querySelector("form").onsubmit = e => {
+      e.preventDefault();
+      if (field && !field.value.trim()) return;
+      close(field ? field.value.trim() : true);
+    };
+  });
+}
+
+/* ================= Kategorien bearbeiten ================= */
+const FOR_ALL = "Diese Änderung gilt für alle in der Familie.";
+const nameTaken = (name, exceptId) => catList().some(c => c.id !== exceptId && c.name.toLowerCase() === name.toLowerCase());
+function renderCategories() {
+  setHeader({ title: "Kategorien bearbeiten", back: true });
+  $("#app").innerHTML = `
+    <form class="cat-add" id="catAdd">
+      <input class="field" id="catNew" maxlength="40" placeholder="Neue Kategorie" required>
+      <button class="btn primary" type="submit">Hinzufügen</button>
+    </form>
+    <ul class="menu-list cat-list">${catList().map(c => `
+      <li data-cid="${esc(c.id)}">
+        <span class="ico">${c.icon || "🏷️"}</span>
+        <span class="lbl">${esc(c.name)}</span>
+        <button class="icon-btn" data-rename aria-label="Umbenennen">✏️</button>
+        <button class="icon-btn" data-delete aria-label="Löschen">🗑</button>
+      </li>`).join("")}</ul>`;
+
+  $("#catAdd").onsubmit = async e => {
+    e.preventDefault();
+    const name = $("#catNew").value.trim();
+    if (!name) return;
+    if (nameTaken(name)) return toast("Diese Kategorie gibt es schon");
+    if (!await askDialog({ title: `„${name}“ hinzufügen?`, text: FOR_ALL })) return;
+    store.putCategory({ id: "c-" + uid(), name, icon: "🏷️" });
+    toast("Kategorie hinzugefügt");
+  };
+  document.querySelectorAll(".cat-list li").forEach(li => {
+    const c = categories[li.dataset.cid];
+    li.querySelector("[data-rename]").onclick = async () => {
+      const name = await askDialog({ title: "Kategorie umbenennen", input: c.name, text: FOR_ALL });
+      if (!name || name === c.name) return;
+      if (nameTaken(name, c.id)) return toast("Diese Kategorie gibt es schon");
+      store.putCategory({ ...c, name });
+      toast("Kategorie umbenannt");
+    };
+    li.querySelector("[data-delete]").onclick = async () => {
+      const used = recipes.filter(r => recipeCats(r).includes(c.id)).length;
+      const ok = await askDialog({
+        title: `„${c.name}“ löschen?`,
+        text: FOR_ALL + (used ? ` Die Kategorie wird bei ${used} ${used === 1 ? "Rezept" : "Rezepten"} entfernt.` : ""),
+        okLabel: "Fortfahren", danger: true
+      });
+      if (!ok) return;
+      store.delCategory(c.id);
+      state.sel.delete("c:" + c.id);
+      toast("Kategorie gelöscht");
+    };
+  });
 }
 
 /* ================= Profil bearbeiten ================= */
@@ -604,8 +822,10 @@ function renderDetail(id) {
   const factor = r.servings ? detailServings / r.servings : 1;
   const steps = r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean);
   $("#app").innerHTML = `
-    <div class="hero" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : catIcon(r.category)}</div>
-    <div class="meta"><span>${catIcon(r.category)} ${esc(r.category)}</span>${r.time ? `<span>⏱ ${esc(r.time)}</span>` : ""}</div>
+    <div class="hero" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : recipeIcon(r)}</div>
+    ${recipeCats(r).length ? `<div class="chips wrap" style="padding-top:0">${recipeCats(r).map(id =>
+      `<button class="chip" data-goto="c:${esc(id)}">${catLabel(categories[id])}</button>`).join("")}</div>` : ""}
+    ${r.time ? `<div class="meta"><span>⏱ ${esc(r.time)}</span></div>` : ""}
     <h2>Zutaten</h2>
     ${r.servings ? `<div class="servings">
       <button id="minus" aria-label="Weniger">−</button>
@@ -633,10 +853,12 @@ function renderDetail(id) {
   });
   $("#shareBtn").onclick = () => shareOrCopy({ title: r.title, text: recipeAsText(r, detailServings) }, "Rezept kopiert – jetzt z. B. in WhatsApp einfügen");
   $("#editBtn").onclick = () => go("edit/" + id);
-  // Ersteller antippen: alle Rezepte dieser Person anzeigen.
+  // Kategorie oder Ersteller antippen: alle passenden Rezepte anzeigen.
+  const showOnly = token => { state.sel = new Set([token]); state.query = ""; go(""); };
+  document.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => showOnly(b.dataset.goto));
   if ($("#authorBtn")) $("#authorBtn").onclick = () => {
-    Object.assign(state, { author: $("#authorBtn").dataset.author, cat: "Alle", onlyFav: false, query: "" });
-    go("");
+    const a = $("#authorBtn").dataset.author;
+    showOnly(a === (myProfile() || {}).id ? "mine" : "p:" + a);
   };
   $("#delBtn").onclick = async () => {
     if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
@@ -672,8 +894,9 @@ function recipeAsText(r, servings) {
 /* ================= Bearbeiten / Neu ================= */
 let draftPhoto = null;
 function renderEdit(id) {
-  const r = recipes.find(x => x.id === id) || { title: "", category: "Kochen", servings: 4, time: "", ingredients: [], steps: "", notes: "", photo: null };
+  const r = recipes.find(x => x.id === id) || { title: "", categories: [], servings: 4, time: "", ingredients: [], steps: "", notes: "", photo: null };
   draftPhoto = r.photo;
+  const draftCats = new Set(recipeCats(r));
   setHeader({ title: id ? "Rezept bearbeiten" : "Neues Rezept", back: true });
   $("#app").innerHTML = `
     <form id="form">
@@ -685,15 +908,16 @@ function renderEdit(id) {
       <label for="f-title">Name des Rezepts</label>
       <input class="field" id="f-title" required maxlength="150" value="${esc(r.title)}" placeholder="z. B. Omas Apfelkuchen">
 
+      <label>Kategorien</label>
+      <div class="chips wrap" id="f-cats">${catList().map(c =>
+        `<button type="button" class="chip ${draftCats.has(c.id) ? "on" : ""}" data-cid="${esc(c.id)}">${catLabel(c)}</button>`).join("")}</div>
+
       <div class="row">
-        <div><label for="f-cat">Kategorie</label>
-          <select class="field" id="f-cat">${CATEGORIES.map(([c, i]) => `<option ${c === r.category ? "selected" : ""} value="${c}">${i} ${c}</option>`).join("")}</select></div>
         <div><label for="f-serv">Portionen</label>
           <input class="field" id="f-serv" type="number" min="1" max="99" value="${r.servings || ""}"></div>
+        <div><label for="f-time">Zeit <small>(optional)</small></label>
+          <input class="field" id="f-time" maxlength="40" value="${esc(r.time)}" placeholder="z. B. 45 Min."></div>
       </div>
-
-      <label for="f-time">Zeit <small>(optional)</small></label>
-      <input class="field" id="f-time" maxlength="40" value="${esc(r.time)}" placeholder="z. B. 45 Min.">
 
       <label for="f-ing">Zutaten <small>– eine pro Zeile, Menge zuerst</small></label>
       <textarea class="field" id="f-ing" placeholder="500 g Mehl&#10;3 Eier&#10;1/2 TL Salz&#10;200 ml Milch">${esc(r.ingredients.join("\n"))}</textarea>
@@ -707,6 +931,11 @@ function renderEdit(id) {
       <div class="actions"><button class="btn primary full" type="submit">Speichern</button></div>
     </form>`;
 
+  document.querySelectorAll("#f-cats .chip").forEach(b => b.onclick = () => {
+    const id = b.dataset.cid;
+    draftCats.has(id) ? draftCats.delete(id) : draftCats.add(id);
+    b.classList.toggle("on", draftCats.has(id));
+  });
   $("#photoPick").onclick = () => $("#photoFile").click();
   $("#photoFile").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -725,7 +954,9 @@ function renderEdit(id) {
       ...r,
       id: r.id || uid(),
       title: $("#f-title").value.trim(),
-      category: $("#f-cat").value,
+      // Kategorien behalten, die es (noch) nicht auf diesem Handy gibt, statt sie zu verlieren.
+      categories: [...draftCats, ...(r.categories || []).filter(id => !categories[id])],
+      category: undefined,
       servings: parseInt($("#f-serv").value) || null,
       time: $("#f-time").value.trim(),
       ingredients: $("#f-ing").value.split("\n").map(s => s.trim()).filter(Boolean),
@@ -750,7 +981,9 @@ function renderEdit(id) {
 // Einheitliches Format (Firebase mag keine fehlenden Felder).
 function cleanRecipe(r) {
   return {
-    id: String(r.id || uid()), title: String(r.title || "").slice(0, 150), category: r.category || "Sonstiges",
+    id: String(r.id || uid()), title: String(r.title || "").slice(0, 150),
+    categories: Array.isArray(r.categories) ? [...new Set(r.categories.map(String))]
+      : r.category ? [slug(r.category)] : [],
     servings: parseInt(r.servings) || null, time: String(r.time || ""),
     ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
     steps: String(r.steps || ""), notes: String(r.notes || ""), photo: r.photo || null,
@@ -762,7 +995,7 @@ function cleanRecipe(r) {
 /* ================= Sicherung ================= */
 function exportData() {
   const data = recipes.map(r => ({ ...r, fav: isFav(r.id) }));
-  const blob = new Blob([JSON.stringify({ app: "familienrezepte", version: 2, recipes: data }, null, 1)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ app: "familienrezepte", version: 3, categories: catList(), recipes: data }, null, 1)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "rezepte-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -775,6 +1008,14 @@ $("#importFile").onchange = async e => {
     const data = JSON.parse(await f.text());
     const list = Array.isArray(data) ? data : data.recipes;
     if (!Array.isArray(list)) throw 0;
+    // Fehlende Kategorien aus der Sicherung ergänzen (bestehende bleiben unverändert).
+    if (Array.isArray(data.categories)) for (const c of data.categories) {
+      if (c && c.id && c.name && !categories[c.id] && !nameTaken(c.name))
+        store.putCategory({ id: String(c.id), name: String(c.name).slice(0, 40), icon: c.icon || "🏷️" });
+    }
+    // Alte Sicherungen: Kategorie-Namen, die es noch nicht gibt, als neue Kategorie anlegen.
+    for (const raw of list) if (raw && raw.category && !Array.isArray(raw.categories) && !categories[slug(raw.category)] && !nameTaken(raw.category))
+      store.putCategory({ id: slug(raw.category), name: String(raw.category).slice(0, 40), icon: "🏷️" });
     let added = 0, updated = 0;
     for (const raw of list) {
       if (!raw || !raw.title) continue;
@@ -824,12 +1065,12 @@ async function installApp() {
 function exampleRecipes() {
   const note = "Beispielrezept – kannst du bearbeiten oder löschen.";
   return [
-    { title: "Spaghetti Bolognese", category: "Kochen", servings: 4, time: "45 Min.",
+    { title: "Spaghetti Bolognese", categories: ["kochen", "nudeln"], servings: 4, time: "45 Min.",
       ingredients: ["400 g Spaghetti", "500 g Rinderhackfleisch", "1 Zwiebel", "2 Knoblauchzehen", "1 Karotte",
         "2 EL Tomatenmark", "800 g gehackte Tomaten (Dose)", "1 TL Oregano", "Salz und Pfeffer", "Parmesan zum Bestreuen"],
       steps: "Zwiebel, Knoblauch und Karotte fein würfeln.\nHackfleisch in einer großen Pfanne krümelig anbraten.\nGemüse dazugeben und 5 Minuten mitbraten.\nTomatenmark kurz mitrösten, dann die Tomaten und Oregano dazugeben.\nMit Salz und Pfeffer würzen und 25 Minuten leise köcheln lassen.\nSpaghetti nach Packungsanweisung kochen und mit der Soße servieren.",
       notes: note },
-    { title: "Schneller Rührkuchen", category: "Kuchen", servings: 12, time: "60 Min.",
+    { title: "Schneller Rührkuchen", categories: ["backen", "kuchen", "vegetarisch"], servings: 12, time: "60 Min.",
       ingredients: ["250 g weiche Butter", "200 g Zucker", "1 Päckchen Vanillezucker", "4 Eier", "300 g Mehl",
         "1 Päckchen Backpulver", "100 ml Milch", "1 Prise Salz"],
       steps: "Backofen auf 175 °C Ober-/Unterhitze vorheizen, Kastenform fetten.\nButter, Zucker und Vanillezucker cremig rühren.\nEier einzeln unterrühren.\nMehl, Backpulver und Salz mischen und abwechselnd mit der Milch unterrühren.\nTeig in die Form füllen und ca. 50 Minuten backen (Stäbchenprobe).",
@@ -856,6 +1097,7 @@ async function startApp() {
       $("#app").innerHTML = `<div class="empty">Rezepte werden geladen…</div>`;
       await store.start(onRecipes, family);
       store.watchMembers(onMembers);
+      store.watchCategories(onCategories);
       // Eigenes Profil einmal pro Sammlung für die anderen sichtbar machen.
       if (localStorage.getItem("profileSynced") !== family) saveMyProfile(myProfile());
       if (localStorage.getItem("seedCloud")) {
@@ -863,6 +1105,7 @@ async function startApp() {
         exampleRecipes().forEach(r => store.put(r));
       }
     } else {
+      store.watchCategories(onCategories);
       await store.start(onRecipes);
       store.watchMembers(onMembers);
     }
