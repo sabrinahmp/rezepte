@@ -1,6 +1,8 @@
 // Offline-Modus: speichert die App-Dateien auf dem Handy.
-const CACHE = "familienrezepte-v1";
-const FILES = ["./", "index.html", "manifest.json", "icon-192.png", "icon-512.png"];
+// Die Rezepte selbst speichert Firebase offline (bzw. IndexedDB im Nur-dieses-Handy-Modus).
+const CACHE = "familienrezepte-v2";
+const FILES = ["./", "index.html", "firebase-config.js", "manifest.json", "icon-192.png", "icon-512.png"];
+const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/";
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -12,16 +14,32 @@ self.addEventListener("activate", e => {
     .then(() => self.clients.claim()));
 });
 
-// Erst online versuchen (damit Updates ankommen), sonst aus dem Speicher.
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+
+  // Firebase-Programmcode: ändert sich nie (feste Version), also aus dem Speicher.
+  if (req.url.startsWith(FIREBASE_SDK)) {
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
+      const copy = res.clone();
+      caches.open(CACHE).then(c => c.put(req, copy));
+      return res;
+    })));
+    return;
+  }
+
+  // Alles andere von außerhalb (z. B. die Verbindung zur Datenbank) nicht anfassen.
+  if (url.origin !== location.origin) return;
+
+  // Eigene App-Dateien: erst online versuchen (damit Updates ankommen), sonst aus dem Speicher.
   e.respondWith(
-    fetch(e.request)
+    fetch(req)
       .then(res => {
         const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
+        caches.open(CACHE).then(c => c.put(req, copy));
         return res;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match("index.html")))
+      .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html")))
   );
 });

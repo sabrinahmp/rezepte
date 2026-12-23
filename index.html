@@ -62,7 +62,7 @@
   ul.ing .q { font-weight: 600; min-width: 4.5ch; }
   ol.steps { padding-left: 1.4em; margin: 0; }
   ol.steps li { margin-bottom: 10px; }
-  .actions { display: flex; gap: 12px; margin-top: 32px; }
+  .actions { display: flex; gap: 12px; margin-top: 32px; flex-wrap: wrap; }
 
   label { display: block; font-weight: 600; margin: 16px 0 6px; }
   label small { font-weight: 400; color: var(--muted); }
@@ -77,11 +77,17 @@
   .photo-pick { border: 2px dashed var(--line); border-radius: 12px; aspect-ratio: 16/10; display: grid; place-items: center;
     color: var(--muted); cursor: pointer; background: var(--card) center/cover; }
 
-  .menu { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-top: 8px; }
+  .menu { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   .menu p { margin: 0 0 12px; color: var(--muted); font-size: .9rem; }
   .menu .btn { margin: 0 8px 8px 0; }
+  .welcome { text-align: center; padding: 24px 8px; }
+  .welcome .big { font-size: 4rem; }
+  .welcome p { color: var(--muted); }
+  .welcome .btn { margin-top: 12px; }
+  .or { color: var(--muted); margin: 24px 0 4px; }
   .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: #2b2118; color: #fff;
-    padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none;
+    max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
 </style>
 </head>
@@ -92,22 +98,30 @@
   <button class="icon-btn" id="favTop" aria-label="Favorit" hidden>♡</button>
   <button class="icon-btn" id="menuBtn" aria-label="Menü">⋮</button>
 </header>
-<main id="app"></main>
-<button class="fab" id="fab" aria-label="Neues Rezept">+</button>
+<main id="app"><div class="empty">Rezepte werden geladen…</div></main>
+<button class="fab" id="fab" aria-label="Neues Rezept" hidden>+</button>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
 <div class="toast" id="toast"></div>
 
-<script>
+<script type="module">
+import { firebaseConfig } from "./firebase-config.js";
+const FIREBASE = "https://www.gstatic.com/firebasejs/13.5.1/";
+
 const CATEGORIES = [
   ["Kochen", "🍲"], ["Backen", "🥐"], ["Kuchen", "🎂"], ["Dessert", "🍮"], ["Salat", "🥗"],
   ["Suppe", "🥣"], ["Frühstück", "🍳"], ["Getränk", "🥤"], ["Sonstiges", "🍽️"]
 ];
 const catIcon = c => (CATEGORIES.find(x => x[0] === c) || CATEGORIES[CATEGORIES.length - 1])[1];
 
-/* ---------- Speicher (IndexedDB, bleibt auf dem Handy) ---------- */
-const db = {
+/* ================= Speicher =================
+   Zwei Varianten mit derselben Schnittstelle:
+   - cloudStore: gemeinsame Sammlung in Firebase (wenn firebase-config.js ausgefüllt ist)
+   - localStore: nur auf diesem Handy (IndexedDB)                                      */
+
+const localStore = {
+  mode: "local",
   _db: null,
-  open() {
+  _open() {
     if (this._db) return Promise.resolve(this._db);
     return new Promise((res, rej) => {
       const r = indexedDB.open("familienrezepte", 1);
@@ -116,30 +130,100 @@ const db = {
       r.onerror = () => rej(r.error);
     });
   },
-  async tx(mode, fn) {
-    const d = await this.open();
+  async _tx(mode, fn) {
+    const d = await this._open();
     return new Promise((res, rej) => {
-      const t = d.transaction("recipes", mode), s = t.objectStore("recipes");
-      const out = fn(s);
-      t.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+      const t = d.transaction("recipes", mode), req = fn(t.objectStore("recipes"));
+      t.oncomplete = () => res(req.result);
       t.onerror = () => rej(t.error);
     });
   },
-  all() { return this.tx("readonly", s => s.getAll()); },
-  put(r) { return this.tx("readwrite", s => s.put(r)); },
-  del(id) { return this.tx("readwrite", s => s.delete(id)); }
+  async start(onChange) {
+    this._onChange = onChange;
+    this._list = await this._tx("readonly", s => s.getAll());
+    if (!this._list.length && !localStorage.getItem("seeded")) {
+      for (const e of exampleRecipes()) await this.put(e);
+      localStorage.setItem("seeded", "1");
+    }
+    onChange(this._list);
+  },
+  async put(r) {
+    await this._tx("readwrite", s => s.put(r));
+    this._list = this._list.filter(x => x.id !== r.id).concat(r);
+    this._onChange(this._list);
+  },
+  async del(id) {
+    await this._tx("readwrite", s => s.delete(id));
+    this._list = this._list.filter(x => x.id !== id);
+    this._onChange(this._list);
+  }
 };
 
-/* ---------- Portionen umrechnen ---------- */
+const cloudStore = {
+  mode: "cloud",
+  async start(onChange, family) {
+    const { initializeApp } = await import(FIREBASE + "firebase-app.js");
+    const fs = await import(FIREBASE + "firebase-firestore.js");
+    const app = initializeApp(firebaseConfig);
+    // Offline-Speicher: die App funktioniert ohne Internet und schickt Änderungen später nach.
+    const db = fs.initializeFirestore(app, {
+      localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() })
+    });
+    this._fs = fs;
+    this._col = fs.collection(db, "familien", family, "rezepte");
+    fs.onSnapshot(this._col,
+      snap => onChange(snap.docs.map(d => d.data())),
+      err => {
+        console.error(err);
+        showError(err.code === "permission-denied"
+          ? "Kein Zugriff auf die Rezeptsammlung. Sind die Sicherheitsregeln in Firebase eingetragen (Anleitung Teil B, Schritt 5)?"
+          : "Verbindung zur Rezeptsammlung fehlgeschlagen: " + (err.message || err));
+      });
+  },
+  // Nicht auf den Server warten: offline bleibt die Änderung gespeichert und wird später übertragen.
+  put(r) {
+    this._fs.setDoc(this._fs.doc(this._col, r.id), r).catch(e => toast("Speichern fehlgeschlagen: " + e.code));
+  },
+  del(id) {
+    this._fs.deleteDoc(this._fs.doc(this._col, id)).catch(e => toast("Löschen fehlgeschlagen: " + e.code));
+  }
+};
+
+const store = firebaseConfig ? cloudStore : localStore;
+
+/* ================= Familien-Code =================
+   Alle Handys mit demselben Code sehen dieselbe Sammlung.
+   Der Code steckt im Einladungslink: …/rezepte/#familie=CODE                       */
+function readCodeFromText(text) {
+  const m = String(text).match(/familie=([A-Za-z0-9]+)/);
+  const code = (m ? m[1] : String(text)).trim();
+  return /^[A-Za-z0-9]{16,64}$/.test(code) ? code : null;
+}
+function newFamilyCode() {
+  const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  return Array.from(bytes, b => chars[b % chars.length]).join("");
+}
+const inviteLink = () => location.origin + location.pathname + "#familie=" + localStorage.getItem("familyCode");
+
+/* ================= Persönliche Favoriten (nur dieses Handy) ================= */
+const favs = new Set(JSON.parse(localStorage.getItem("favs") || "[]"));
+const isFav = id => favs.has(id);
+function toggleFav(id) {
+  favs.has(id) ? favs.delete(id) : favs.add(id);
+  localStorage.setItem("favs", JSON.stringify([...favs]));
+  return favs.has(id);
+}
+
+/* ================= Portionen umrechnen ================= */
 const FRACS = { "½": .5, "¼": .25, "¾": .75, "⅓": 1/3, "⅔": 2/3, "⅛": .125 };
 const NUM = "(\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:[.,]\\d+)?|[½¼¾⅓⅔⅛])";
 const QTY_RE = new RegExp("^\\s*" + NUM + "(?:\\s*[-–]\\s*" + NUM + ")?\\s*(.*)$");
 function parseNum(s) {
   if (FRACS[s] !== undefined) return FRACS[s];
   if (s.includes("/")) {
-    const parts = s.trim().split(/\s+/);
     let total = 0;
-    for (const p of parts) {
+    for (const p of s.trim().split(/\s+/)) {
       if (p.includes("/")) { const [a, b] = p.split("/"); total += a / b; } else total += +p;
     }
     return total;
@@ -164,55 +248,86 @@ function fmtNum(n) {
 function scaleLine(line, factor) {
   const m = line.match(QTY_RE);
   if (!m) return { q: "", text: line };
-  if (factor === 1) {
-    const q = line.slice(0, line.length - m[3].length).trim();
-    return { q, text: m[3] };
-  }
+  if (factor === 1) return { q: line.slice(0, line.length - m[3].length).trim(), text: m[3] };
   let q = fmtNum(parseNum(m[1]) * factor);
   if (m[2]) q += "–" + fmtNum(parseNum(m[2]) * factor);
   return { q, text: m[3] };
 }
 
-/* ---------- Foto verkleinern ---------- */
-function shrinkPhoto(file, max = 1000) {
+/* ================= Foto verkleinern (damit es schnell lädt und wenig Platz braucht) ================= */
+function shrinkPhoto(file) {
   return new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      const draw = (max, quality) => {
+        const s = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", quality);
+      };
+      let url = draw(900, 0.72);
+      if (url.length > 400000) url = draw(700, 0.65);
       URL.revokeObjectURL(img.src);
-      res(c.toDataURL("image/jpeg", 0.78));
+      res(url);
     };
     img.onerror = rej;
     img.src = URL.createObjectURL(file);
   });
 }
 
-/* ---------- Hilfen ---------- */
+/* ================= Hilfen ================= */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
+}
+function showError(msg) {
+  setHeader({ title: "Familienrezepte" });
+  $("#app").innerHTML = `<div class="empty">⚠️<br>${esc(msg)}</div>`;
+}
+async function shareOrCopy(data, copiedMsg) {
+  if (navigator.share) {
+    try { await navigator.share(data); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(data.url ? data.text + "\n" + data.url : data.text); toast(copiedMsg); }
+  catch { prompt("Zum Kopieren:", data.url || data.text); }
 }
 
-/* ---------- Zustand & Navigation ---------- */
+/* ================= Zustand & Navigation ================= */
 let recipes = [];
+let ready = false;
 const state = { query: "", cat: "Alle", onlyFav: false, menu: false };
 
 function go(hash) { location.hash = hash; }
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => {
+  // Einladungslink geöffnet, während die App schon lief: Code übernehmen und neu starten.
+  const code = location.hash.includes("familie=") && readCodeFromText(location.hash);
+  if (code && store.mode === "cloud") {
+    localStorage.setItem("familyCode", code);
+    history.replaceState(null, "", location.pathname);
+    return location.reload();
+  }
+  window.scrollTo(0, 0);
+  render();
+});
 
 function render() {
-  const h = location.hash.slice(1);
-  const [view, id] = h.split("/");
-  window.scrollTo(0, 0);
+  if (!ready) return;
+  const [view, id] = location.hash.slice(1).split("/");
   if (view === "r" && id) return renderDetail(id);
   if (view === "edit") return renderEdit(id);
   renderList();
+}
+
+// Neue Daten aus der gemeinsamen Sammlung: neu zeichnen, aber nie ein offenes Formular überschreiben.
+function onRecipes(list) {
+  recipes = list;
+  ready = true;
+  if (location.hash.startsWith("#edit")) return;
+  render();
 }
 
 function setHeader({ title, back, fav, menu, fab }) {
@@ -224,21 +339,54 @@ function setHeader({ title, back, fav, menu, fab }) {
   $("#fab").hidden = !fab;
 }
 
-/* ---------- Liste ---------- */
+/* ================= Erster Start: Sammlung anlegen oder beitreten ================= */
+function renderWelcome() {
+  setHeader({ title: "Familienrezepte" });
+  $("#app").innerHTML = `
+    <div class="welcome">
+      <div class="big">🍲</div>
+      <h2>Willkommen!</h2>
+      <p>Hat dir jemand aus der Familie einen <b>Einladungslink</b> geschickt?
+      Dann öffne einfach diesen Link, oder füge ihn hier ein:</p>
+      <input class="field" id="codeInput" placeholder="Einladungslink oder Code einfügen">
+      <button class="btn primary full" id="joinBtn">Sammlung beitreten</button>
+      <p class="or">– oder –</p>
+      <button class="btn full" id="createBtn">Neue Rezeptsammlung anlegen</button>
+      <p style="font-size:.85rem">Das macht nur <b>eine</b> Person. Danach lädst du die anderen über das Menü ⋮ ein.</p>
+    </div>`;
+  $("#joinBtn").onclick = () => {
+    const code = readCodeFromText($("#codeInput").value);
+    if (!code) return toast("Das sieht nicht nach einem gültigen Einladungslink aus");
+    localStorage.setItem("familyCode", code);
+    startApp();
+  };
+  $("#createBtn").onclick = async () => {
+    localStorage.setItem("familyCode", newFamilyCode());
+    localStorage.setItem("seedCloud", "1");
+    await startApp();
+  };
+}
+
+/* ================= Liste ================= */
 function renderList() {
   setHeader({ title: "Familienrezepte", menu: true, fab: true });
   const q = state.query.trim().toLowerCase();
   const shown = recipes
     .filter(r => state.cat === "Alle" || r.category === state.cat)
-    .filter(r => !state.onlyFav || r.fav)
+    .filter(r => !state.onlyFav || isFav(r.id))
     .filter(r => !q || r.title.toLowerCase().includes(q) || r.ingredients.join(" ").toLowerCase().includes(q))
     .sort((a, b) => a.title.localeCompare(b.title, "de"));
 
   const usedCats = CATEGORIES.filter(([c]) => recipes.some(r => r.category === c));
+  const cloud = store.mode === "cloud";
   $("#app").innerHTML = `
     ${state.menu ? `<div class="menu">
-      <p>Deine Rezepte sind nur auf diesem Handy gespeichert. Mach ab und zu eine Sicherung –
-      die Datei kannst du auch an die Familie schicken, die sie dann importiert.</p>
+      ${cloud
+        ? `<p>☁️ <b>Gemeinsame Sammlung</b> – alle mit dem Einladungslink sehen dieselben Rezepte und können sie bearbeiten.</p>
+           <button class="btn primary" id="inviteBtn">👪 Familie einladen</button>`
+        : `<p>📱 Die Rezepte sind <b>nur auf diesem Handy</b> gespeichert.
+           Für eine gemeinsame Sammlung siehe Anleitung, Teil B.</p>`}
+      <p style="margin-top:8px">Sicherung aller Rezepte als Datei (z.&nbsp;B. für ein neues Handy):</p>
       <button class="btn" id="exportBtn">💾 Sicherung speichern</button>
       <button class="btn" id="importBtn">📥 Sicherung importieren</button>
     </div>` : ""}
@@ -249,14 +397,14 @@ function renderList() {
         `<button class="chip ${state.cat === c ? "on" : ""}" data-cat="${c}">${i} ${c}</button>`).join("")}
     </div>
     ${shown.length ? `<div class="list">${shown.map(r => `
-      <button class="card" data-id="${r.id}">
-        <div class="ph" style="${r.photo ? `background-image:url(${r.photo})` : ""}">
-          ${r.photo ? "" : catIcon(r.category)}${r.fav ? '<span class="fav">❤️</span>' : ""}
+      <button class="card" data-id="${esc(r.id)}">
+        <div class="ph" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">
+          ${r.photo ? "" : catIcon(r.category)}${isFav(r.id) ? '<span class="fav">❤️</span>' : ""}
         </div>
         <div class="t">${esc(r.title)}</div>
         <div class="m">${esc(r.category)}${r.time ? " · " + esc(r.time) : ""}</div>
       </button>`).join("")}</div>`
-    : `<div class="empty">${recipes.length ? "Keine passenden Rezepte gefunden." : "Noch keine Rezepte.<br>Tippe auf <b>+</b>, um dein erstes Rezept einzutragen."}</div>`}
+    : `<div class="empty">${recipes.length ? "Keine passenden Rezepte gefunden." : "Noch keine Rezepte.<br>Tippe auf <b>+</b>, um das erste Rezept einzutragen."}</div>`}
   `;
   const s = $("#search");
   s.oninput = () => { state.query = s.value; const pos = s.selectionStart; renderList(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); };
@@ -266,20 +414,25 @@ function renderList() {
   if (state.menu) {
     $("#exportBtn").onclick = exportData;
     $("#importBtn").onclick = () => $("#importFile").click();
+    if (cloud) $("#inviteBtn").onclick = () => shareOrCopy({
+      title: "Familienrezepte",
+      text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link öffnen und in Chrome über ⋮ → „Zum Startbildschirm hinzufügen“ installieren:",
+      url: inviteLink()
+    }, "Einladungslink kopiert");
   }
 }
 
-/* ---------- Detail ---------- */
+/* ================= Detail ================= */
 let detailServings = null, detailId = null, checked = new Set();
 function renderDetail(id) {
   const r = recipes.find(x => x.id === id);
-  if (!r) return go("");
+  if (!r) { toast("Rezept nicht gefunden"); return go(""); }
   if (detailId !== id) { detailId = id; detailServings = r.servings || 4; checked = new Set(); }
-  setHeader({ title: r.title, back: true, fav: !!r.fav });
+  setHeader({ title: r.title, back: true, fav: isFav(r.id) });
   const factor = r.servings ? detailServings / r.servings : 1;
   const steps = r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean);
   $("#app").innerHTML = `
-    <div class="hero" style="${r.photo ? `background-image:url(${r.photo})` : ""}">${r.photo ? "" : catIcon(r.category)}</div>
+    <div class="hero" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : catIcon(r.category)}</div>
     <div class="meta"><span>${catIcon(r.category)} ${esc(r.category)}</span>${r.time ? `<span>⏱ ${esc(r.time)}</span>` : ""}</div>
     <h2>Zutaten</h2>
     ${r.servings ? `<div class="servings">
@@ -294,6 +447,7 @@ function renderDetail(id) {
     ${steps.length ? `<h2>Zubereitung</h2><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${r.notes ? `<h2>Notizen</h2><p>${esc(r.notes).replace(/\n/g, "<br>")}</p>` : ""}
     <div class="actions">
+      <button class="btn primary" id="shareBtn">📤 Teilen</button>
       <button class="btn" id="editBtn">✏️ Bearbeiten</button>
       <button class="btn danger" id="delBtn">🗑 Löschen</button>
     </div>`;
@@ -304,14 +458,29 @@ function renderDetail(id) {
   document.querySelectorAll("ul.ing li").forEach(li => li.onclick = () => {
     const i = +li.dataset.i; checked.has(i) ? checked.delete(i) : checked.add(i); li.classList.toggle("done");
   });
+  $("#shareBtn").onclick = () => shareOrCopy({ title: r.title, text: recipeAsText(r, detailServings) }, "Rezept kopiert – jetzt z. B. in WhatsApp einfügen");
   $("#editBtn").onclick = () => go("edit/" + id);
   $("#delBtn").onclick = async () => {
-    if (!confirm(`„${r.title}“ wirklich löschen?`)) return;
-    await db.del(id); recipes = recipes.filter(x => x.id !== id); toast("Rezept gelöscht"); go("");
+    if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
+    await store.del(id); toast("Rezept gelöscht"); go("");
   };
 }
 
-/* ---------- Bearbeiten / Neu ---------- */
+// Rezept als lesbarer Text – zum Verschicken per WhatsApp, E-Mail usw.
+function recipeAsText(r, servings) {
+  const factor = r.servings ? servings / r.servings : 1;
+  const lines = [`🍽️ *${r.title}*`];
+  const info = [r.servings ? `${servings} ${servings === 1 ? "Portion" : "Portionen"}` : "", r.time ? "⏱ " + r.time : ""].filter(Boolean);
+  if (info.length) lines.push(info.join(" · "));
+  lines.push("", "*Zutaten*");
+  for (const l of r.ingredients) { const { q, text } = scaleLine(l, factor); lines.push("• " + (q ? q + " " : "") + text); }
+  const steps = r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  if (steps.length) { lines.push("", "*Zubereitung*"); steps.forEach((s, i) => lines.push(`${i + 1}. ${s}`)); }
+  if (r.notes) lines.push("", "*Notizen*", r.notes);
+  return lines.join("\n");
+}
+
+/* ================= Bearbeiten / Neu ================= */
 let draftPhoto = null;
 function renderEdit(id) {
   const r = recipes.find(x => x.id === id) || { title: "", category: "Kochen", servings: 4, time: "", ingredients: [], steps: "", notes: "", photo: null };
@@ -320,12 +489,12 @@ function renderEdit(id) {
   $("#app").innerHTML = `
     <form id="form">
       <label>Foto <small>(optional)</small></label>
-      <div class="photo-pick" id="photoPick" style="${r.photo ? `background-image:url(${r.photo})` : ""}">${r.photo ? "" : "📷 Foto aufnehmen oder auswählen"}</div>
+      <div class="photo-pick" id="photoPick" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : "📷 Foto aufnehmen oder auswählen"}</div>
       <input type="file" id="photoFile" accept="image/*" hidden>
       ${r.photo ? `<button type="button" class="btn" id="photoDel" style="margin-top:8px">Foto entfernen</button>` : ""}
 
       <label for="f-title">Name des Rezepts</label>
-      <input class="field" id="f-title" required value="${esc(r.title)}" placeholder="z. B. Omas Apfelkuchen">
+      <input class="field" id="f-title" required maxlength="150" value="${esc(r.title)}" placeholder="z. B. Omas Apfelkuchen">
 
       <div class="row">
         <div><label for="f-cat">Kategorie</label>
@@ -335,7 +504,7 @@ function renderEdit(id) {
       </div>
 
       <label for="f-time">Zeit <small>(optional)</small></label>
-      <input class="field" id="f-time" value="${esc(r.time)}" placeholder="z. B. 45 Min.">
+      <input class="field" id="f-time" maxlength="40" value="${esc(r.time)}" placeholder="z. B. 45 Min.">
 
       <label for="f-ing">Zutaten <small>– eine pro Zeile, Menge zuerst</small></label>
       <textarea class="field" id="f-ing" placeholder="500 g Mehl&#10;3 Eier&#10;1/2 TL Salz&#10;200 ml Milch">${esc(r.ingredients.join("\n"))}</textarea>
@@ -363,7 +532,7 @@ function renderEdit(id) {
 
   $("#form").onsubmit = async e => {
     e.preventDefault();
-    const rec = {
+    const rec = cleanRecipe({
       ...r,
       id: r.id || uid(),
       title: $("#f-title").value.trim(),
@@ -374,20 +543,33 @@ function renderEdit(id) {
       steps: $("#f-steps").value.trim(),
       notes: $("#f-notes").value.trim(),
       photo: draftPhoto,
+      created: r.created || Date.now(),
       updated: Date.now()
-    };
-    if (!rec.created) rec.created = Date.now();
-    await db.put(rec);
+    });
+    await store.put(rec);
     recipes = recipes.filter(x => x.id !== rec.id).concat(rec);
     detailId = null;
     toast("Gespeichert");
-    history.replaceState(null, "", "#r/" + rec.id); render();
+    history.replaceState(null, "", "#r/" + rec.id);
+    render();
   };
 }
 
-/* ---------- Sicherung ---------- */
+// Einheitliches Format (Firebase mag keine fehlenden Felder).
+function cleanRecipe(r) {
+  return {
+    id: String(r.id || uid()), title: String(r.title || "").slice(0, 150), category: r.category || "Sonstiges",
+    servings: parseInt(r.servings) || null, time: String(r.time || ""),
+    ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
+    steps: String(r.steps || ""), notes: String(r.notes || ""), photo: r.photo || null,
+    created: r.created || Date.now(), updated: r.updated || Date.now()
+  };
+}
+
+/* ================= Sicherung ================= */
 function exportData() {
-  const blob = new Blob([JSON.stringify({ app: "familienrezepte", version: 1, recipes }, null, 1)], { type: "application/json" });
+  const data = recipes.map(r => ({ ...r, fav: isFav(r.id) }));
+  const blob = new Blob([JSON.stringify({ app: "familienrezepte", version: 2, recipes: data }, null, 1)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "rezepte-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -401,16 +583,13 @@ $("#importFile").onchange = async e => {
     const list = Array.isArray(data) ? data : data.recipes;
     if (!Array.isArray(list)) throw 0;
     let added = 0, updated = 0;
-    for (const r of list) {
-      if (!r || !r.title) continue;
-      const rec = { id: r.id || uid(), title: String(r.title), category: r.category || "Sonstiges", servings: r.servings || null,
-        time: r.time || "", ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
-        steps: r.steps || "", notes: r.notes || "", photo: r.photo || null, fav: !!r.fav,
-        created: r.created || Date.now(), updated: r.updated || Date.now() };
+    for (const raw of list) {
+      if (!raw || !raw.title) continue;
+      const rec = cleanRecipe(raw);
       const existing = recipes.find(x => x.id === rec.id);
-      if (existing) { if ((existing.updated || 0) >= rec.updated) continue; rec.fav = existing.fav; updated++; } else added++;
-      await db.put(rec);
-      recipes = recipes.filter(x => x.id !== rec.id).concat(rec);
+      if (existing) { if ((existing.updated || 0) >= rec.updated) continue; updated++; } else added++;
+      if (raw.fav && !isFav(rec.id)) toggleFav(rec.id);
+      await store.put(rec);
     }
     toast(`${added} neu, ${updated} aktualisiert`);
     state.menu = false; renderList();
@@ -418,49 +597,68 @@ $("#importFile").onchange = async e => {
   e.target.value = "";
 };
 
-/* ---------- Kopfzeile ---------- */
+/* ================= Kopfzeile ================= */
 $("#back").onclick = () => history.length > 1 ? history.back() : go("");
 $("#fab").onclick = () => go("edit");
 $("#menuBtn").onclick = () => { state.menu = !state.menu; renderList(); };
-$("#favTop").onclick = async () => {
+$("#favTop").onclick = () => {
   const id = location.hash.split("/")[1];
-  const r = recipes.find(x => x.id === id); if (!r) return;
-  r.fav = !r.fav; await db.put(r);
-  $("#favTop").textContent = r.fav ? "♥" : "♡";
-  toast(r.fav ? "Zu Favoriten hinzugefügt" : "Aus Favoriten entfernt");
+  const on = toggleFav(id);
+  $("#favTop").textContent = on ? "♥" : "♡";
+  toast(on ? "Zu Favoriten hinzugefügt" : "Aus Favoriten entfernt");
 };
 
-/* ---------- Start ---------- */
-const EXAMPLES = [
-  { title: "Spaghetti Bolognese", category: "Kochen", servings: 4, time: "45 Min.",
-    ingredients: ["400 g Spaghetti", "500 g Rinderhackfleisch", "1 Zwiebel", "2 Knoblauchzehen", "1 Karotte",
-      "2 EL Tomatenmark", "800 g gehackte Tomaten (Dose)", "1 TL Oregano", "Salz und Pfeffer", "Parmesan zum Bestreuen"],
-    steps: "Zwiebel, Knoblauch und Karotte fein würfeln.\nHackfleisch in einer großen Pfanne krümelig anbraten.\nGemüse dazugeben und 5 Minuten mitbraten.\nTomatenmark kurz mitrösten, dann die Tomaten und Oregano dazugeben.\nMit Salz und Pfeffer würzen und 25 Minuten leise köcheln lassen.\nSpaghetti nach Packungsanweisung kochen und mit der Soße servieren.",
-    notes: "Beispielrezept – kannst du bearbeiten oder löschen." },
-  { title: "Schneller Rührkuchen", category: "Kuchen", servings: 12, time: "60 Min.",
-    ingredients: ["250 g weiche Butter", "200 g Zucker", "1 Päckchen Vanillezucker", "4 Eier", "300 g Mehl",
-      "1 Päckchen Backpulver", "100 ml Milch", "1 Prise Salz"],
-    steps: "Backofen auf 175 °C Ober-/Unterhitze vorheizen, Kastenform fetten.\nButter, Zucker und Vanillezucker cremig rühren.\nEier einzeln unterrühren.\nMehl, Backpulver und Salz mischen und abwechselnd mit der Milch unterrühren.\nTeig in die Form füllen und ca. 50 Minuten backen (Stäbchenprobe).",
-    notes: "Beispielrezept – kannst du bearbeiten oder löschen." }
-];
+/* ================= Beispielrezepte ================= */
+function exampleRecipes() {
+  const note = "Beispielrezept – kannst du bearbeiten oder löschen.";
+  return [
+    { title: "Spaghetti Bolognese", category: "Kochen", servings: 4, time: "45 Min.",
+      ingredients: ["400 g Spaghetti", "500 g Rinderhackfleisch", "1 Zwiebel", "2 Knoblauchzehen", "1 Karotte",
+        "2 EL Tomatenmark", "800 g gehackte Tomaten (Dose)", "1 TL Oregano", "Salz und Pfeffer", "Parmesan zum Bestreuen"],
+      steps: "Zwiebel, Knoblauch und Karotte fein würfeln.\nHackfleisch in einer großen Pfanne krümelig anbraten.\nGemüse dazugeben und 5 Minuten mitbraten.\nTomatenmark kurz mitrösten, dann die Tomaten und Oregano dazugeben.\nMit Salz und Pfeffer würzen und 25 Minuten leise köcheln lassen.\nSpaghetti nach Packungsanweisung kochen und mit der Soße servieren.",
+      notes: note },
+    { title: "Schneller Rührkuchen", category: "Kuchen", servings: 12, time: "60 Min.",
+      ingredients: ["250 g weiche Butter", "200 g Zucker", "1 Päckchen Vanillezucker", "4 Eier", "300 g Mehl",
+        "1 Päckchen Backpulver", "100 ml Milch", "1 Prise Salz"],
+      steps: "Backofen auf 175 °C Ober-/Unterhitze vorheizen, Kastenform fetten.\nButter, Zucker und Vanillezucker cremig rühren.\nEier einzeln unterrühren.\nMehl, Backpulver und Salz mischen und abwechselnd mit der Milch unterrühren.\nTeig in die Form füllen und ca. 50 Minuten backen (Stäbchenprobe).",
+      notes: note }
+  ].map(r => cleanRecipe({ ...r, id: uid(), updated: 1 }));
+}
 
-(async () => {
+/* ================= Start ================= */
+async function startApp() {
   try {
-    recipes = await db.all();
-    if (!recipes.length && !localStorage.getItem("seeded")) {
-      for (const e of EXAMPLES) { const r = { ...e, id: uid(), photo: null, fav: false, created: Date.now(), updated: 0 }; await db.put(r); recipes.push(r); }
-      localStorage.setItem("seeded", "1");
+    if (store.mode === "cloud") {
+      const fromLink = location.hash.includes("familie=") && readCodeFromText(location.hash);
+      if (fromLink) {
+        localStorage.setItem("familyCode", fromLink);
+        history.replaceState(null, "", location.pathname);
+        toast("Willkommen in der Familien-Rezeptsammlung!");
+      }
+      const family = localStorage.getItem("familyCode");
+      if (!family) return renderWelcome();
+      $("#app").innerHTML = `<div class="empty">Rezepte werden geladen…</div>`;
+      await store.start(onRecipes, family);
+      if (localStorage.getItem("seedCloud")) {
+        localStorage.removeItem("seedCloud");
+        exampleRecipes().forEach(r => store.put(r));
+      }
+    } else {
+      await store.start(onRecipes);
     }
   } catch (err) {
-    $("#app").innerHTML = `<div class="empty">Speicher nicht verfügbar. Bitte die App nicht im privaten Modus öffnen.</div>`;
-    return;
+    console.error(err);
+    showError(store.mode === "cloud"
+      ? "Die Rezeptsammlung konnte nicht geladen werden. Beim allerersten Öffnen braucht die App Internet."
+      : "Speicher nicht verfügbar. Bitte die App nicht im privaten Modus öffnen.");
   }
-  render();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
-  }
-})();
+}
+
+startApp();
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
 </script>
 </body>
 </html>

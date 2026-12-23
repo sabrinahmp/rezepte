@@ -1,0 +1,20 @@
+rules_version = '2';
+
+// Sicherheitsregeln für die Familienrezepte.
+// Jede Familie hat einen langen, zufälligen Code (steckt im Einladungslink).
+// Nur wer den Code kennt, kann die Rezepte dieser Familie lesen und ändern.
+// Eine Liste aller Familien kann niemand abrufen.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /familien/{familie}/rezepte/{rezept} {
+      allow read, delete: if familie.size() >= 16;
+      allow create, update: if familie.size() >= 16
+        && request.resource.data.id == rezept
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 150
+        && request.resource.data.ingredients is list
+        && request.resource.data.ingredients.size() <= 100;
+    }
+  }
+}
