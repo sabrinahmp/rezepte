@@ -85,11 +85,6 @@
   .welcome p { color: var(--muted); }
   .welcome .btn { margin-top: 12px; }
   .or { color: var(--muted); margin: 24px 0 4px; }
-  .install-bar { position: sticky; top: calc(env(safe-area-inset-top) + 64px); z-index: 4; max-width: 720px; margin: 0 auto;
-    display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--accent-soft); border-bottom: 1px solid var(--line); }
-  .install-bar span { flex: 1; font-size: .9rem; }
-  .install-bar .btn { padding: 8px 14px; }
-  .install-bar .x { background: none; border: 0; font-size: 1.2rem; color: var(--muted); cursor: pointer; }
   .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: #2b2118; color: #fff;
     padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none;
     max-width: 90vw; text-align: center; }
@@ -103,11 +98,6 @@
   <button class="icon-btn" id="favTop" aria-label="Favorit" hidden>♡</button>
   <button class="icon-btn" id="menuBtn" aria-label="Menü">⋮</button>
 </header>
-<div class="install-bar" id="installBar" hidden>
-  <span>Rezepte als App auf dem Startbildschirm?</span>
-  <button class="btn primary" id="installBtn">📲 Installieren</button>
-  <button class="x" id="installX" aria-label="Schließen">✕</button>
-</div>
 <main id="app"><div class="empty">Rezepte werden geladen…</div></main>
 <button class="fab" id="fab" aria-label="Neues Rezept" hidden>+</button>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
@@ -429,10 +419,10 @@ function renderList() {
   if (state.menu) {
     $("#exportBtn").onclick = exportData;
     $("#importBtn").onclick = () => $("#importFile").click();
-    if ($("#menuInstallBtn")) $("#menuInstallBtn").onclick = () => $("#installBtn").onclick();
+    if ($("#menuInstallBtn")) $("#menuInstallBtn").onclick = installApp;
     if (cloud) $("#inviteBtn").onclick = () => shareOrCopy({
       title: "Familienrezepte",
-      text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link in Chrome öffnen und oben auf „📲 Installieren“ tippen:",
+      text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link in Chrome öffnen und im Menü ⋮ der App auf „Jetzt installieren“ tippen:",
       url: inviteLink()
     }, "Einladungslink kopiert");
   }
@@ -626,22 +616,20 @@ $("#favTop").onclick = () => {
 
 /* ================= App installieren =================
    Chrome meldet per "beforeinstallprompt", dass die App installierbar ist.
-   Dann zeigen wir einen eigenen Knopf, damit niemand im Chrome-Menü suchen muss. */
+   Dann bietet das Menü ⋮ der App einen Knopf "Jetzt installieren" an,
+   damit niemand im Chrome-Menü suchen muss. */
 let installPrompt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-function updateInstallBar() {
-  $("#installBar").hidden = !installPrompt || isInstalled() || sessionStorage.getItem("installDismissed") === "1";
-}
-window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; updateInstallBar(); });
-window.addEventListener("appinstalled", () => { installPrompt = null; updateInstallBar(); toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
-$("#installBtn").onclick = async () => {
+const refreshMenu = () => { if (state.menu && ready && !location.hash.slice(1)) renderList(); };
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; refreshMenu(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; refreshMenu(); toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
+async function installApp() {
   if (!installPrompt) return;
   installPrompt.prompt();
   await installPrompt.userChoice;
   installPrompt = null;
-  updateInstallBar();
-};
-$("#installX").onclick = () => { sessionStorage.setItem("installDismissed", "1"); updateInstallBar(); };
+  refreshMenu();
+}
 
 /* ================= Beispielrezepte ================= */
 function exampleRecipes() {

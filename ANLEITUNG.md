@@ -70,9 +70,9 @@ seine Rezepte nur für sich.
 
 1. **Du** öffnest die Adresse aus Teil A in **Chrome** und tippst auf
    **Neue Rezeptsammlung anlegen**.
-2. Oben in der App erscheint ein Balken **„📲 Installieren“**. Darauf tippen und bestätigen.
+2. In der App oben rechts auf **⋮** und dann auf **„Jetzt installieren“** tippen und bestätigen.
    Das Topf-Icon „Rezepte“ ist jetzt auf dem Startbildschirm.
-   - Kein Balken zu sehen? Dann im Chrome-Menü **⋮** (oben rechts) nach unten scrollen und
+   - Kein Knopf „Jetzt installieren“ zu sehen? Dann im Chrome-Menü **⋮** (oben rechts) nach unten scrollen und
      **„Installieren und Verknüpfung erstellen“** antippen. Bei älteren Chrome-Versionen
      heißt der Punkt **„Zum Startbildschirm hinzufügen“**.
 3. In der App oben rechts auf **⋮**, dann auf **👪 Familie einladen** tippen und den
