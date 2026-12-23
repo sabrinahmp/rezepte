@@ -70,8 +70,11 @@ seine Rezepte nur für sich.
 
 1. **Du** öffnest die Adresse aus Teil A in **Chrome** und tippst auf
    **Neue Rezeptsammlung anlegen**.
-2. In Chrome oben rechts auf **⋮** tippen, dann auf **Zum Startbildschirm hinzufügen**
-   (oder **App installieren**). Das Topf-Icon „Rezepte“ ist jetzt auf dem Startbildschirm.
+2. Oben in der App erscheint ein Balken **„📲 Installieren“**. Darauf tippen und bestätigen.
+   Das Topf-Icon „Rezepte“ ist jetzt auf dem Startbildschirm.
+   - Kein Balken zu sehen? Dann im Chrome-Menü **⋮** (oben rechts) nach unten scrollen und
+     **„Installieren und Verknüpfung erstellen“** antippen. Bei älteren Chrome-Versionen
+     heißt der Punkt **„Zum Startbildschirm hinzufügen“**.
 3. In der App oben rechts auf **⋮**, dann auf **👪 Familie einladen** tippen und den
    Link per WhatsApp an die Familie schicken.
 4. Wer den Link öffnet, ist sofort in eurer Sammlung und installiert die App wie in Schritt 2.
