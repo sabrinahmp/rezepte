@@ -31,6 +31,9 @@
   .chip { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
     padding: 6px 14px; cursor: pointer; }
   .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chips.people { padding-top: 0; }
+  .chip.person { display: flex; align-items: center; gap: 8px; padding: 4px 14px 4px 4px; }
+  .chip.person.on .avatar { box-shadow: 0 0 0 2px #fff; }
 
   .list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
@@ -94,6 +97,9 @@
   .avatar-edit .avatar { cursor: pointer; }
   .author { display: flex; align-items: center; gap: 12px; margin-top: 32px; padding: 12px 14px; background: var(--card);
     border: 1px solid var(--line); border-radius: 12px; }
+  button.author { width: 100%; text-align: left; cursor: pointer; }
+  .author > div { flex: 1; }
+  .author .chev { color: var(--muted); font-size: 1.3rem; }
   .author small { display: block; color: var(--muted); font-size: .8rem; }
   .author b { font-weight: 600; }
   .welcome { text-align: center; padding: 24px 8px; }
@@ -375,7 +381,7 @@ async function shareOrCopy(data, copiedMsg) {
 /* ================= Zustand & Navigation ================= */
 let recipes = [];
 let ready = false;
-const state = { query: "", cat: "Alle", onlyFav: false };
+const state = { query: "", cat: "Alle", onlyFav: false, author: null };
 
 function go(hash) { location.hash = hash; }
 window.addEventListener("hashchange", () => {
@@ -411,7 +417,8 @@ function onMembers(list) {
   for (const m of list) members[m.id] = m;
   const me = myProfile();
   if (me) members[me.id] = me;   // das eigene Profil auf diesem Handy ist immer das aktuellste
-  if (ready && location.hash.startsWith("#r/")) render();
+  const onList = !location.hash.slice(1);
+  if (ready && (location.hash.startsWith("#r/") || (onList && document.activeElement !== $("#search")))) render();
 }
 
 /* ================= Erster Start: Namen eingeben ================= */
@@ -478,10 +485,17 @@ function renderList() {
   const shown = recipes
     .filter(r => state.cat === "Alle" || r.category === state.cat)
     .filter(r => !state.onlyFav || isFav(r.id))
+    .filter(r => !state.author || r.author === state.author)
     .filter(r => !q || r.title.toLowerCase().includes(q) || r.ingredients.join(" ").toLowerCase().includes(q))
     .sort((a, b) => a.title.localeCompare(b.title, "de"));
 
   const usedCats = CATEGORIES.filter(([c]) => recipes.some(r => r.category === c));
+  // Personen, von denen es Rezepte gibt – jede Person ist ein eigener Filter.
+  const people = [...new Set(recipes.map(r => r.author).filter(Boolean))]
+    .map(id => authorOf(recipes.find(r => r.author === id)))
+    .filter(Boolean)
+    .sort((a, b) => a.name.localeCompare(b.name, "de"));
+  if (state.author && !people.some(p => p.id === state.author)) state.author = null;
   $("#app").innerHTML = `
     <input class="search" id="search" type="search" placeholder="🔍 Rezept oder Zutat suchen…" value="${esc(state.query)}">
     <div class="chips">
@@ -489,6 +503,9 @@ function renderList() {
       ${[["Alle", ""], ...usedCats].map(([c, i]) =>
         `<button class="chip ${state.cat === c ? "on" : ""}" data-cat="${c}">${i} ${c}</button>`).join("")}
     </div>
+    ${people.length ? `<div class="chips people">
+      ${people.map(p => `<button class="chip person ${state.author === p.id ? "on" : ""}" data-author="${esc(p.id)}">${avatarHTML(p, 24)} ${esc(p.name)}</button>`).join("")}
+    </div>` : ""}
     ${shown.length ? `<div class="list">${shown.map(r => `
       <button class="card" data-id="${esc(r.id)}">
         <div class="ph" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">
@@ -503,6 +520,9 @@ function renderList() {
   s.oninput = () => { state.query = s.value; const pos = s.selectionStart; renderList(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); };
   document.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { state.cat = b.dataset.cat; renderList(); });
   document.querySelector("[data-fav]").onclick = () => { state.onlyFav = !state.onlyFav; renderList(); };
+  document.querySelectorAll("[data-author]").forEach(b => b.onclick = () => {
+    state.author = state.author === b.dataset.author ? null : b.dataset.author; renderList();
+  });
   document.querySelectorAll(".card").forEach(b => b.onclick = () => go("r/" + b.dataset.id));
 }
 
@@ -613,6 +633,11 @@ function renderDetail(id) {
   });
   $("#shareBtn").onclick = () => shareOrCopy({ title: r.title, text: recipeAsText(r, detailServings) }, "Rezept kopiert – jetzt z. B. in WhatsApp einfügen");
   $("#editBtn").onclick = () => go("edit/" + id);
+  // Ersteller antippen: alle Rezepte dieser Person anzeigen.
+  if ($("#authorBtn")) $("#authorBtn").onclick = () => {
+    Object.assign(state, { author: $("#authorBtn").dataset.author, cat: "Alle", onlyFav: false, query: "" });
+    go("");
+  };
   $("#delBtn").onclick = async () => {
     if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
     await store.del(id); toast("Rezept gelöscht"); go("");
@@ -620,11 +645,14 @@ function renderDetail(id) {
 }
 
 // Ersteller des Rezepts: aktuelles Profil, sonst der beim Erstellen gespeicherte Name.
+function authorOf(r) {
+  if (!r || !r.author) return null;
+  return members[r.author] || (r.authorName ? { id: r.author, name: r.authorName } : null);
+}
 function authorHTML(r) {
-  if (!r.author) return "";
-  const m = members[r.author] || (r.authorName ? { id: r.author, name: r.authorName } : null);
+  const m = authorOf(r);
   if (!m) return "";
-  return `<div class="author">${avatarHTML(m, 44)}<div><small>Rezept von</small><b>${esc(m.name)}</b></div></div>`;
+  return `<button class="author" id="authorBtn" data-author="${esc(m.id)}">${avatarHTML(m, 44)}<div><small>Rezept von</small><b>${esc(m.name)}</b></div><span class="chev">›</span></button>`;
 }
 
 // Rezept als lesbarer Text – zum Verschicken per WhatsApp, E-Mail usw.
