@@ -16,5 +16,14 @@ service cloud.firestore {
         && request.resource.data.ingredients is list
         && request.resource.data.ingredients.size() <= 100;
     }
+    // Profile der Familienmitglieder (Name + Profilbild).
+    match /familien/{familie}/mitglieder/{mitglied} {
+      allow read: if familie.size() >= 16;
+      allow create, update: if familie.size() >= 16
+        && request.resource.data.id == mitglied
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+    }
   }
 }

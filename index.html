@@ -77,9 +77,25 @@
   .photo-pick { border: 2px dashed var(--line); border-radius: 12px; aspect-ratio: 16/10; display: grid; place-items: center;
     color: var(--muted); cursor: pointer; background: var(--card) center/cover; }
 
-  .menu { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
-  .menu p { margin: 0 0 12px; color: var(--muted); font-size: .9rem; }
-  .menu .btn { margin: 0 8px 8px 0; }
+  .menu-list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; overflow: hidden; }
+  .menu-list li + li { border-top: 1px solid var(--line); }
+  .menu-list button { width: 100%; display: flex; align-items: center; gap: 14px; padding: 16px; background: none;
+    border: 0; text-align: left; cursor: pointer; font-size: 1.05rem; }
+  .menu-list button:active { background: var(--accent-soft); }
+  .menu-list .ico { width: 40px; text-align: center; font-size: 1.4rem; }
+  .menu-list .lbl { flex: 1; }
+  .menu-list .chev { color: var(--muted); }
+  .menu-list .profile-row { padding: 18px 16px; font-weight: 600; font-size: 1.15rem; }
+
+  .avatar { flex: none; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 700;
+    background: center/cover; overflow: hidden; user-select: none; }
+  .avatar-edit { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 8px 0 8px; }
+  .avatar-edit .avatar { cursor: pointer; }
+  .author { display: flex; align-items: center; gap: 12px; margin-top: 32px; padding: 12px 14px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px; }
+  .author small { display: block; color: var(--muted); font-size: .8rem; }
+  .author b { font-weight: 600; }
   .welcome { text-align: center; padding: 24px 8px; }
   .welcome .big { font-size: 4rem; }
   .welcome p { color: var(--muted); }
@@ -156,7 +172,10 @@ const localStore = {
     await this._tx("readwrite", s => s.delete(id));
     this._list = this._list.filter(x => x.id !== id);
     this._onChange(this._list);
-  }
+  },
+  // Ohne gemeinsame Sammlung gibt es nur das eigene Profil.
+  watchMembers(onMembers) { this._onMembers = onMembers; const p = myProfile(); onMembers(p ? [p] : []); },
+  putMember(m) { if (this._onMembers) this._onMembers([m]); }
 };
 
 const cloudStore = {
@@ -171,6 +190,7 @@ const cloudStore = {
     });
     this._fs = fs;
     this._col = fs.collection(db, "familien", family, "rezepte");
+    this._members = fs.collection(db, "familien", family, "mitglieder");
     fs.onSnapshot(this._col,
       snap => onChange(snap.docs.map(d => d.data())),
       err => {
@@ -186,6 +206,18 @@ const cloudStore = {
   },
   del(id) {
     this._fs.deleteDoc(this._fs.doc(this._col, id)).catch(e => toast("Löschen fehlgeschlagen: " + e.code));
+  },
+  // Profile aller Familienmitglieder (Name + Bild), damit unter jedem Rezept der Ersteller steht.
+  watchMembers(onMembers) {
+    this._fs.onSnapshot(this._members,
+      snap => onMembers(snap.docs.map(d => d.data())),
+      err => console.error("Profile nicht lesbar:", err.code));
+  },
+  putMember(m) {
+    this._fs.setDoc(this._fs.doc(this._members, m.id), m).catch(e => {
+      console.error(e);
+      toast("Profil konnte nicht gespeichert werden: " + e.code);
+    });
   }
 };
 
@@ -213,6 +245,50 @@ function toggleFav(id) {
   favs.has(id) ? favs.delete(id) : favs.add(id);
   localStorage.setItem("favs", JSON.stringify([...favs]));
   return favs.has(id);
+}
+
+/* ================= Profile =================
+   Jedes Handy hat ein eigenes Profil (Name + optionales Bild). Es liegt auf dem Handy
+   und – bei gemeinsamer Sammlung – zusätzlich in Firebase, damit alle es sehen.       */
+let members = {};
+function myProfile() {
+  try { return JSON.parse(localStorage.getItem("profile")); } catch { return null; }
+}
+function saveMyProfile(p) {
+  p = { id: p.id, name: p.name.trim().slice(0, 40), photo: p.photo || null, updated: Date.now() };
+  localStorage.setItem("profile", JSON.stringify(p));
+  members[p.id] = p;
+  if (store._fs || store.mode === "local") store.putMember(p);
+  localStorage.setItem("profileSynced", store.mode === "cloud" ? (localStorage.getItem("familyCode") || "") : "");
+  return p;
+}
+const AVATAR_COLORS = ["#c2410c", "#0f766e", "#7c3aed", "#be185d", "#1d4ed8", "#15803d", "#b45309", "#475569"];
+function avatarColor(id) {
+  let h = 0;
+  for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+function avatarHTML(m, size = 40) {
+  const style = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.45)}px;`;
+  if (m && m.photo) return `<span class="avatar" style="${style}background-image:url(${esc(m.photo)})"></span>`;
+  const letter = esc(((m && m.name) || "?").trim().charAt(0).toUpperCase() || "?");
+  return `<span class="avatar" style="${style}background-color:${avatarColor(m ? m.id : "")}">${letter}</span>`;
+}
+// Profilbild: mittig quadratisch zuschneiden und klein speichern.
+function squarePhoto(file, size = 256) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(img.width, img.height);
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      c.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(img.src);
+      res(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
 }
 
 /* ================= Portionen umrechnen ================= */
@@ -280,9 +356,9 @@ function shrinkPhoto(file) {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms);
 }
 function showError(msg) {
   setHeader({ title: "Familienrezepte" });
@@ -299,7 +375,7 @@ async function shareOrCopy(data, copiedMsg) {
 /* ================= Zustand & Navigation ================= */
 let recipes = [];
 let ready = false;
-const state = { query: "", cat: "Alle", onlyFav: false, menu: false };
+const state = { query: "", cat: "Alle", onlyFav: false };
 
 function go(hash) { location.hash = hash; }
 window.addEventListener("hashchange", () => {
@@ -319,6 +395,8 @@ function render() {
   const [view, id] = location.hash.slice(1).split("/");
   if (view === "r" && id) return renderDetail(id);
   if (view === "edit") return renderEdit(id);
+  if (view === "menu") return renderMenu();
+  if (view === "profil") return renderProfile();
   renderList();
 }
 
@@ -326,8 +404,34 @@ function render() {
 function onRecipes(list) {
   recipes = list;
   ready = true;
-  if (location.hash.startsWith("#edit")) return;
+  if (location.hash.startsWith("#edit") || location.hash.startsWith("#profil")) return;
   render();
+}
+function onMembers(list) {
+  for (const m of list) members[m.id] = m;
+  const me = myProfile();
+  if (me) members[me.id] = me;   // das eigene Profil auf diesem Handy ist immer das aktuellste
+  if (ready && location.hash.startsWith("#r/")) render();
+}
+
+/* ================= Erster Start: Namen eingeben ================= */
+function renderNameSetup(done) {
+  setHeader({ title: "Familienrezepte" });
+  $("#app").innerHTML = `
+    <form class="welcome" id="nameForm">
+      <div class="big">👋</div>
+      <h2>Wie heißt du?</h2>
+      <input class="field" id="nameInput" required maxlength="40" autocomplete="given-name" placeholder="Dein Name">
+      <button class="btn primary full" type="submit">Weiter</button>
+    </form>`;
+  $("#nameInput").focus();
+  $("#nameForm").onsubmit = e => {
+    e.preventDefault();
+    const name = $("#nameInput").value.trim();
+    if (!name) return;
+    saveMyProfile({ id: uid(), name });
+    done();
+  };
 }
 
 function setHeader({ title, back, fav, menu, fab }) {
@@ -378,23 +482,7 @@ function renderList() {
     .sort((a, b) => a.title.localeCompare(b.title, "de"));
 
   const usedCats = CATEGORIES.filter(([c]) => recipes.some(r => r.category === c));
-  const cloud = store.mode === "cloud";
   $("#app").innerHTML = `
-    ${state.menu ? `<div class="menu">
-      ${cloud
-        ? `<p>☁️ <b>Gemeinsame Sammlung</b> – alle mit dem Einladungslink sehen dieselben Rezepte und können sie bearbeiten.</p>
-           <button class="btn primary" id="inviteBtn">👪 Familie einladen</button>`
-        : `<p>📱 Die Rezepte sind <b>nur auf diesem Handy</b> gespeichert.
-           Für eine gemeinsame Sammlung siehe Anleitung, Teil B.</p>`}
-      ${isInstalled() ? "" : `<p style="margin-top:8px">📲 <b>Als App installieren:</b> ${installPrompt
-        ? `<button class="btn primary" id="menuInstallBtn" style="margin:6px 0 0">Jetzt installieren</button>`
-        : `im Chrome-Menü ⋮ (oben rechts) ganz nach unten scrollen und
-           <b>„Installieren und Verknüpfung erstellen“</b> antippen
-           (bei älteren Chrome-Versionen: „Zum Startbildschirm hinzufügen“).`}</p>`}
-      <p style="margin-top:8px">Sicherung aller Rezepte als Datei (z.&nbsp;B. für ein neues Handy):</p>
-      <button class="btn" id="exportBtn">💾 Sicherung speichern</button>
-      <button class="btn" id="importBtn">📥 Sicherung importieren</button>
-    </div>` : ""}
     <input class="search" id="search" type="search" placeholder="🔍 Rezept oder Zutat suchen…" value="${esc(state.query)}">
     <div class="chips">
       <button class="chip ${state.onlyFav ? "on" : ""}" data-fav>♥ Favoriten</button>
@@ -416,16 +504,74 @@ function renderList() {
   document.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { state.cat = b.dataset.cat; renderList(); });
   document.querySelector("[data-fav]").onclick = () => { state.onlyFav = !state.onlyFav; renderList(); };
   document.querySelectorAll(".card").forEach(b => b.onclick = () => go("r/" + b.dataset.id));
-  if (state.menu) {
-    $("#exportBtn").onclick = exportData;
-    $("#importBtn").onclick = () => $("#importFile").click();
-    if ($("#menuInstallBtn")) $("#menuInstallBtn").onclick = installApp;
-    if (cloud) $("#inviteBtn").onclick = () => shareOrCopy({
-      title: "Familienrezepte",
-      text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link in Chrome öffnen und im Menü ⋮ der App auf „Jetzt installieren“ tippen:",
-      url: inviteLink()
-    }, "Einladungslink kopiert");
-  }
+}
+
+/* ================= Menü (eigene Seite) ================= */
+function renderMenu() {
+  setHeader({ title: "Menü", back: true });
+  const me = myProfile() || { id: "", name: "" };
+  const item = (id, ico, label) =>
+    `<li><button id="${id}"><span class="ico">${ico}</span><span class="lbl">${label}</span><span class="chev">›</span></button></li>`;
+  $("#app").innerHTML = `
+    <ul class="menu-list">
+      <li><button id="mProfile" class="profile-row">${avatarHTML(me, 52)}<span class="lbl">${esc(me.name)}</span><span class="chev">›</span></button></li>
+      ${store.mode === "cloud" ? item("mShare", "👪", "Rezeptsammlung teilen") : ""}
+      ${isInstalled() ? "" : item("mInstall", "📲", "App installieren")}
+      ${item("mExport", "💾", "Sicherung speichern")}
+      ${item("mImport", "📥", "Sicherung importieren")}
+    </ul>`;
+  $("#mProfile").onclick = () => go("profil");
+  if ($("#mShare")) $("#mShare").onclick = () => shareOrCopy({
+    title: "Familienrezepte",
+    text: "Hier ist unsere gemeinsame Rezeptsammlung 🍲 Link in Chrome öffnen und im Menü ⋮ auf „App installieren“ tippen:",
+    url: inviteLink()
+  }, "Einladungslink kopiert");
+  if ($("#mInstall")) $("#mInstall").onclick = installApp;
+  $("#mExport").onclick = exportData;
+  $("#mImport").onclick = () => $("#importFile").click();
+}
+
+/* ================= Profil bearbeiten ================= */
+let draftAvatar = null;
+function renderProfile() {
+  const me = myProfile();
+  if (!me) return go("");
+  draftAvatar = me.photo;
+  setHeader({ title: "Profil", back: true });
+  $("#app").innerHTML = `
+    <form id="profileForm">
+      <div class="avatar-edit">
+        <span id="avatarPreview"></span>
+        <button type="button" class="btn" id="avatarPick">📷 Bild ändern</button>
+        <button type="button" class="btn" id="avatarDel" hidden>Bild entfernen</button>
+      </div>
+      <input type="file" id="avatarFile" accept="image/*" hidden>
+      <label for="p-name">Name</label>
+      <input class="field" id="p-name" required maxlength="40" value="${esc(me.name)}">
+      <div class="actions"><button class="btn primary full" type="submit">Speichern</button></div>
+    </form>`;
+  const preview = () => {
+    $("#avatarPreview").innerHTML = avatarHTML({ id: me.id, name: $("#p-name").value || me.name, photo: draftAvatar }, 120);
+    $("#avatarDel").hidden = !draftAvatar;
+    $("#avatarPreview .avatar").onclick = () => $("#avatarFile").click();
+  };
+  preview();
+  $("#p-name").oninput = preview;
+  $("#avatarPick").onclick = () => $("#avatarFile").click();
+  $("#avatarDel").onclick = () => { draftAvatar = null; preview(); };
+  $("#avatarFile").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { draftAvatar = await squarePhoto(f); preview(); } catch { toast("Bild konnte nicht geladen werden"); }
+    e.target.value = "";
+  };
+  $("#profileForm").onsubmit = e => {
+    e.preventDefault();
+    const name = $("#p-name").value.trim();
+    if (!name) return;
+    saveMyProfile({ ...me, name, photo: draftAvatar });
+    toast("Profil gespeichert");
+    history.back();
+  };
 }
 
 /* ================= Detail ================= */
@@ -456,7 +602,8 @@ function renderDetail(id) {
       <button class="btn primary" id="shareBtn">📤 Teilen</button>
       <button class="btn" id="editBtn">✏️ Bearbeiten</button>
       <button class="btn danger" id="delBtn">🗑 Löschen</button>
-    </div>`;
+    </div>
+    ${authorHTML(r)}`;
   if (r.servings) {
     $("#minus").onclick = () => { if (detailServings > 1) { detailServings--; renderDetail(id); } };
     $("#plus").onclick = () => { detailServings++; renderDetail(id); };
@@ -470,6 +617,14 @@ function renderDetail(id) {
     if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
     await store.del(id); toast("Rezept gelöscht"); go("");
   };
+}
+
+// Ersteller des Rezepts: aktuelles Profil, sonst der beim Erstellen gespeicherte Name.
+function authorHTML(r) {
+  if (!r.author) return "";
+  const m = members[r.author] || (r.authorName ? { id: r.author, name: r.authorName } : null);
+  if (!m) return "";
+  return `<div class="author">${avatarHTML(m, 44)}<div><small>Rezept von</small><b>${esc(m.name)}</b></div></div>`;
 }
 
 // Rezept als lesbarer Text – zum Verschicken per WhatsApp, E-Mail usw.
@@ -549,6 +704,9 @@ function renderEdit(id) {
       steps: $("#f-steps").value.trim(),
       notes: $("#f-notes").value.trim(),
       photo: draftPhoto,
+      // Ersteller bleibt beim Bearbeiten durch andere erhalten.
+      author: r.author || (myProfile() || {}).id || null,
+      authorName: r.authorName || (myProfile() || {}).name || "",
       created: r.created || Date.now(),
       updated: Date.now()
     });
@@ -568,6 +726,7 @@ function cleanRecipe(r) {
     servings: parseInt(r.servings) || null, time: String(r.time || ""),
     ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
     steps: String(r.steps || ""), notes: String(r.notes || ""), photo: r.photo || null,
+    author: r.author ? String(r.author) : null, authorName: String(r.authorName || "").slice(0, 40),
     created: r.created || Date.now(), updated: r.updated || Date.now()
   };
 }
@@ -598,7 +757,7 @@ $("#importFile").onchange = async e => {
       await store.put(rec);
     }
     toast(`${added} neu, ${updated} aktualisiert`);
-    state.menu = false; renderList();
+    go("");
   } catch { toast("Datei konnte nicht gelesen werden"); }
   e.target.value = "";
 };
@@ -606,7 +765,7 @@ $("#importFile").onchange = async e => {
 /* ================= Kopfzeile ================= */
 $("#back").onclick = () => history.length > 1 ? history.back() : go("");
 $("#fab").onclick = () => go("edit");
-$("#menuBtn").onclick = () => { state.menu = !state.menu; renderList(); };
+$("#menuBtn").onclick = () => go("menu");
 $("#favTop").onclick = () => {
   const id = location.hash.split("/")[1];
   const on = toggleFav(id);
@@ -616,15 +775,17 @@ $("#favTop").onclick = () => {
 
 /* ================= App installieren =================
    Chrome meldet per "beforeinstallprompt", dass die App installierbar ist.
-   Dann bietet das Menü ⋮ der App einen Knopf "Jetzt installieren" an,
+   Dann öffnet "App installieren" im Menü direkt das Installieren-Fenster,
    damit niemand im Chrome-Menü suchen muss. */
 let installPrompt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const refreshMenu = () => { if (state.menu && ready && !location.hash.slice(1)) renderList(); };
+const refreshMenu = () => { if (ready && location.hash === "#menu") renderMenu(); };
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; refreshMenu(); });
 window.addEventListener("appinstalled", () => { installPrompt = null; refreshMenu(); toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
 async function installApp() {
-  if (!installPrompt) return;
+  if (!installPrompt) {
+    return toast("Im Chrome-Menü ⋮ auf „Installieren und Verknüpfung erstellen“ tippen", 6000);
+  }
   installPrompt.prompt();
   await installPrompt.userChoice;
   installPrompt = null;
@@ -658,16 +819,24 @@ async function startApp() {
         history.replaceState(null, "", location.pathname);
         toast("Willkommen in der Familien-Rezeptsammlung!");
       }
+    }
+    if (!myProfile()) return renderNameSetup(startApp);
+    if (store.mode === "cloud") {
       const family = localStorage.getItem("familyCode");
       if (!family) return renderWelcome();
+      if (store._fs) return render();   // schon verbunden (z. B. nach der Namenseingabe)
       $("#app").innerHTML = `<div class="empty">Rezepte werden geladen…</div>`;
       await store.start(onRecipes, family);
+      store.watchMembers(onMembers);
+      // Eigenes Profil einmal pro Sammlung für die anderen sichtbar machen.
+      if (localStorage.getItem("profileSynced") !== family) saveMyProfile(myProfile());
       if (localStorage.getItem("seedCloud")) {
         localStorage.removeItem("seedCloud");
         exampleRecipes().forEach(r => store.put(r));
       }
     } else {
       await store.start(onRecipes);
+      store.watchMembers(onMembers);
     }
   } catch (err) {
     console.error(err);
