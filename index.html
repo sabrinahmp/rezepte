@@ -157,6 +157,14 @@
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
   .detail-cols > section > h2:first-child { margin-top: 8px; }
+  .account { max-width: 420px; margin: 0 auto; }
+  .account .field { margin-top: 12px; }
+  .pw-wrap { position: relative; }
+  .pw-wrap .field { padding-right: 52px; }
+  .pw-eye { position: absolute; right: 4px; bottom: 4px; height: 38px; width: 44px; border: 0; background: none;
+    font-size: 1.2rem; cursor: pointer; border-radius: 8px; }
+  .form-error { color: var(--danger) !important; margin: 12px 0 0; }
+  .btn[disabled] { opacity: .6; }
 
   /* ---------- Tablet und großer Bildschirm ---------- */
   @media (min-width: 700px) {
@@ -291,15 +299,97 @@ const localStore = {
 
 const cloudStore = {
   mode: "cloud",
-  async start(onChange, family) {
+  // Firebase laden und abwarten, ob auf diesem Gerät schon jemand angemeldet ist.
+  async init() {
+    if (this._db) return;
     const { initializeApp } = await import(FIREBASE + "firebase-app.js");
     const fs = await import(FIREBASE + "firebase-firestore.js");
+    const au = await import(FIREBASE + "firebase-auth.js");
     const app = initializeApp(firebaseConfig);
+    this._auth = au.initializeAuth(app, { persistence: [au.indexedDBLocalPersistence, au.browserLocalPersistence] });
     // Offline-Speicher: die App funktioniert ohne Internet und schickt Änderungen später nach.
-    const db = fs.initializeFirestore(app, {
+    this._db = fs.initializeFirestore(app, {
       localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() })
     });
     this._fs = fs;
+    this._au = au;
+    let first = true;
+    await new Promise(res => au.onAuthStateChanged(this._auth, user => {
+      if (first) { first = false; return res(); }
+      // Abgemeldet (selbst oder weil das Passwort woanders geändert wurde): zurück zur Anmeldung.
+      if (!user) { forgetAccount(); location.replace(location.pathname); }
+    }));
+  },
+  user() { return this._auth.currentUser; },
+
+  /* ---------- Konten: Name + Passwort ----------
+     Firebase braucht intern eine E-Mail-Adresse; die App erfindet eine zufällige,
+     niemand bekommt Post. "namen/<name>" sorgt dafür, dass es jeden Namen nur
+     einmal gibt, "konten/<id>" speichert Profil und Sammlung des Kontos.        */
+  _nameRef(key) { return this._fs.doc(this._db, "namen", key); },
+  _accRef(id) { return this._fs.doc(this._db, "konten", id); },
+  async _nameTaken(key) { return (await this._fs.getDocFromServer(this._nameRef(key))).exists(); },
+  async register(name, password, legacy) {
+    const fs = this._fs, key = nameKey(name);
+    if (await this._nameTaken(key)) throw { code: "name-taken" };
+    const email = "u" + newFamilyCode().toLowerCase() + "@" + firebaseConfig.authDomain;
+    const cred = await this._au.createUserWithEmailAndPassword(this._auth, email, password);
+    const acc = { name, key, memberId: (legacy && legacy.id) || cred.user.uid, photo: (legacy && legacy.photo) || null,
+      family: localStorage.getItem("familyCode") || null, updated: Date.now() };
+    try {
+      const b = fs.writeBatch(this._db);
+      b.set(this._nameRef(key), { uid: cred.user.uid, email });
+      b.set(this._accRef(cred.user.uid), acc);
+      await b.commit();
+    } catch (e) {
+      await cred.user.delete().catch(() => {});   // halb angelegtes Konto wieder entfernen
+      throw e.code === "permission-denied" && await this._nameTaken(key).catch(() => false) ? { code: "name-taken" } : e;
+    }
+    return { uid: cred.user.uid, acc };
+  },
+  async login(name, password) {
+    const snap = await this._fs.getDocFromServer(this._nameRef(nameKey(name)));
+    if (!snap.exists()) throw { code: "no-account" };
+    const cred = await this._au.signInWithEmailAndPassword(this._auth, snap.data().email, password);
+    const acc = await this._fs.getDocFromServer(this._accRef(cred.user.uid));
+    if (!acc.exists()) throw { code: "no-account" };
+    return { uid: cred.user.uid, acc: acc.data() };
+  },
+  async loadAccount() {
+    const d = await this._fs.getDoc(this._accRef(this.user().uid));
+    return d.exists() ? d.data() : null;
+  },
+  saveAccount(fields) {
+    if (!this.user()) return;
+    this._fs.setDoc(this._accRef(this.user().uid), fields, { merge: true })
+      .catch(e => console.error("Konto nicht gespeichert:", e.code));
+  },
+  // Name ändern: neuen Namen reservieren, alten freigeben – alles auf einmal oder gar nicht.
+  async rename(oldKey, name) {
+    const fs = this._fs, user = this.user(), key = nameKey(name);
+    if (await this._nameTaken(key)) throw { code: "name-taken" };
+    const b = fs.writeBatch(this._db);
+    b.set(this._nameRef(key), { uid: user.uid, email: user.email });
+    if (oldKey) b.delete(this._nameRef(oldKey));
+    b.set(this._accRef(user.uid), { name, key }, { merge: true });
+    await b.commit();
+    return key;
+  },
+  async changePassword(oldPw, newPw) {
+    const au = this._au, user = this.user();
+    try { await au.updatePassword(user, newPw); }
+    catch (e) {
+      if (e.code !== "auth/requires-recent-login" || !oldPw) throw e;
+      await au.reauthenticateWithCredential(user, au.EmailAuthProvider.credential(user.email, oldPw));
+      await au.updatePassword(user, newPw);
+    }
+  },
+  logout() { return this._au.signOut(this._auth); },
+
+  async start(onChange, family) {
+    await this.init();
+    const fs = this._fs, db = this._db;
+    this._started = true;
     this._col = fs.collection(db, "familien", family, "rezepte");
     this._members = fs.collection(db, "familien", family, "mitglieder");
     this._catsCol = fs.collection(db, "familien", family, "kategorien");
@@ -384,6 +474,7 @@ function newFamilyCode() {
   const bytes = crypto.getRandomValues(new Uint8Array(20));
   return Array.from(bytes, b => chars[b % chars.length]).join("");
 }
+let linkCode = null;   // Code aus einem gerade geöffneten Einladungslink
 const inviteLink = () => location.origin + location.pathname + "#familie=" + localStorage.getItem("familyCode");
 
 /* ================= Persönliche Favoriten (nur dieses Handy) ================= */
@@ -406,9 +497,55 @@ function saveMyProfile(p) {
   p = { id: p.id, name: p.name.trim().slice(0, 40), photo: p.photo || null, updated: Date.now() };
   localStorage.setItem("profile", JSON.stringify(p));
   members[p.id] = p;
-  if (store._fs || store.mode === "local") store.putMember(p);
-  localStorage.setItem("profileSynced", store.mode === "cloud" ? (localStorage.getItem("familyCode") || "") : "");
+  if (store._started || store.mode === "local") store.putMember(p);
+  localStorage.setItem("profileSynced", store._started ? (localStorage.getItem("familyCode") || "") : "");
+  if (store.mode === "cloud" && store._db && store.user()) store.saveAccount({ name: p.name, photo: p.photo, updated: p.updated });
   return p;
+}
+
+/* ================= Konto (nur bei gemeinsamer Sammlung) =================
+   Auf dem Gerät gemerkt: Konto-Kennung, Name-Schlüssel und das Passwort (damit man
+   es im Profil nachsehen kann). Das Passwort liegt NUR auf den eigenen Geräten.   */
+const nameKey = n => encodeURIComponent(String(n).trim().replace(/\s+/g, " ").toLowerCase())
+  .replace(/\./g, "%2E").replace(/_/g, "%5F");
+function myAccount() {
+  try { return JSON.parse(localStorage.getItem("account")); } catch { return null; }
+}
+function rememberAccount(uid, acc, password) {
+  localStorage.setItem("account", JSON.stringify({ uid, key: acc.key, family: acc.family || null }));
+  if (password !== undefined) localStorage.setItem("accountPw", password);
+  localStorage.setItem("profile", JSON.stringify({ id: acc.memberId, name: acc.name, photo: acc.photo || null, updated: acc.updated || Date.now() }));
+  // Die Sammlung des Kontos übernehmen – außer gerade wurde ein Einladungslink geöffnet.
+  if (acc.family && !linkCode) localStorage.setItem("familyCode", acc.family);
+}
+function forgetAccount() {
+  ["account", "accountPw", "profile", "profileSynced", "familyCode"].forEach(k => localStorage.removeItem(k));
+}
+// Passwortfeld mit Auge zum Ein-/Ausblenden.
+const pwField = (id, value, placeholder, autocomplete) => `
+  <div class="pw-wrap">
+    <input class="field" id="${id}" type="password" minlength="6" maxlength="60" required
+      value="${esc(value || "")}" placeholder="${esc(placeholder)}" autocomplete="${autocomplete}">
+    <button type="button" class="pw-eye" data-eye="${id}" aria-label="Passwort anzeigen">👁</button>
+  </div>`;
+function wireEyes() {
+  document.querySelectorAll("[data-eye]").forEach(b => b.onclick = () => {
+    const f = document.getElementById(b.dataset.eye);
+    f.type = f.type === "password" ? "text" : "password";
+    b.textContent = f.type === "password" ? "👁" : "🙈";
+  });
+}
+function accountError(e) {
+  const c = String((e && e.code) || "");
+  if (c === "name-taken") return "Diesen Namen gibt es schon. Bitte einen anderen wählen, z. B. mit Nachnamen.";
+  if (c === "no-account") return "Es gibt kein Konto mit diesem Namen.";
+  if (/invalid-credential|wrong-password|invalid-login/.test(c)) return "Das Passwort stimmt nicht.";
+  if (c.includes("weak-password")) return "Das Passwort muss mindestens 6 Zeichen haben.";
+  if (c.includes("too-many-requests")) return "Zu viele Versuche. Bitte einen Moment warten.";
+  if (c.includes("network") || c === "unavailable") return "Keine Internetverbindung.";
+  if (c.includes("operation-not-allowed") || c.includes("configuration-not-found")) return "Die Anmeldung ist in Firebase noch nicht eingeschaltet.";
+  if (c === "permission-denied") return "Kein Zugriff. Sind die neuen Sicherheitsregeln in Firebase veröffentlicht?";
+  return "Das hat nicht geklappt (" + (c || e) + ").";
 }
 const AVATAR_COLORS = ["#c2410c", "#0f766e", "#7c3aed", "#be185d", "#1d4ed8", "#15803d", "#b45309", "#475569"];
 function avatarColor(id) {
@@ -621,6 +758,45 @@ function renderNameSetup(done) {
     if (!name) return;
     saveMyProfile({ id: uid(), name });
     done();
+  };
+}
+
+/* ================= Erster Start: Konto erstellen oder anmelden ================= */
+function renderAccount(mode = "register") {
+  const legacy = myProfile();   // Profil von vor den Konten: Name und Rezepte übernehmen
+  const reg = mode === "register";
+  setHeader({ title: "Familienrezepte" });
+  $("#app").innerHTML = `
+    <form class="welcome account" id="accForm">
+      <div class="big">👋</div>
+      <h2>${reg ? "Konto erstellen" : "Anmelden"}</h2>
+      <input class="field" id="accName" required maxlength="40" autocomplete="username"
+        placeholder="Dein Name" value="${reg && legacy ? esc(legacy.name) : ""}">
+      ${pwField("accPw", "", reg ? "Passwort (mind. 6 Zeichen)" : "Passwort", reg ? "new-password" : "current-password")}
+      <p class="form-error" id="accErr" hidden></p>
+      <button class="btn primary full" type="submit" id="accGo">${reg ? "Konto erstellen" : "Anmelden"}</button>
+      <p class="or">${reg ? "Schon ein Konto?" : "Noch kein Konto?"}</p>
+      <button type="button" class="btn full" id="accSwitch">${reg ? "Anmelden" : "Konto erstellen"}</button>
+    </form>`;
+  wireEyes();
+  $(reg && legacy ? "#accPw" : "#accName").focus();
+  $("#accSwitch").onclick = () => renderAccount(reg ? "login" : "register");
+  $("#accForm").onsubmit = async e => {
+    e.preventDefault();
+    const name = $("#accName").value.trim().replace(/\s+/g, " "), pw = $("#accPw").value;
+    if (!name || !pw) return;
+    const btn = $("#accGo"), label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Einen Moment…"; $("#accErr").hidden = true;
+    try {
+      const { uid: id, acc } = reg ? await store.register(name, pw, legacy) : await store.login(name, pw);
+      rememberAccount(id, acc, pw);
+      toast(reg ? "Konto erstellt" : "Angemeldet als " + acc.name);
+      startApp();
+    } catch (err) {
+      console.error(err);
+      $("#accErr").textContent = accountError(err); $("#accErr").hidden = false;
+      btn.disabled = false; btn.textContent = label;
+    }
   };
 }
 
@@ -983,6 +1159,8 @@ function renderProfile() {
   const me = myProfile();
   if (!me) return go("");
   draftAvatar = me.photo;
+  const acct = store.mode === "cloud" && store._db && store.user() ? myAccount() : null;
+  const oldPw = localStorage.getItem("accountPw") || "";
   setHeader({ title: "Profil", back: true });
   $("#app").innerHTML = `
     <form id="profileForm">
@@ -994,8 +1172,17 @@ function renderProfile() {
       <input type="file" id="avatarFile" accept="image/*" hidden>
       <label for="p-name">Name</label>
       <input class="field" id="p-name" required maxlength="40" value="${esc(me.name)}">
-      <div class="actions"><button class="btn primary full" type="submit">Speichern</button></div>
+      ${acct ? `<label for="p-pw">Passwort</label>
+      ${pwField("p-pw", oldPw, "Neues Passwort (mind. 6 Zeichen)", "new-password")}` : ""}
+      <p class="form-error" id="profErr" hidden></p>
+      <div class="actions"><button class="btn primary full" type="submit" id="profSave">Speichern</button></div>
+      ${acct ? `<div class="actions" style="margin-top:12px"><button type="button" class="btn full" id="logoutBtn">Abmelden</button></div>` : ""}
     </form>`;
+  wireEyes();
+  if ($("#logoutBtn")) $("#logoutBtn").onclick = async () => {
+    const ok = await askDialog({ title: "Abmelden?", text: "Du kannst dich jederzeit mit Name und Passwort wieder anmelden.", okLabel: "Abmelden" });
+    if (ok) store.logout().catch(e => toast(accountError(e)));
+  };
   const preview = () => {
     $("#avatarPreview").innerHTML = avatarHTML({ id: me.id, name: $("#p-name").value || me.name, photo: draftAvatar }, 120);
     $("#avatarDel").hidden = !draftAvatar;
@@ -1010,10 +1197,31 @@ function renderProfile() {
     try { draftAvatar = await squarePhoto(f); preview(); } catch { toast("Bild konnte nicht geladen werden"); }
     e.target.value = "";
   };
-  $("#profileForm").onsubmit = e => {
+  $("#profileForm").onsubmit = async e => {
     e.preventDefault();
-    const name = $("#p-name").value.trim();
+    const name = $("#p-name").value.trim().replace(/\s+/g, " ");
     if (!name) return;
+    if (acct) {
+      // Name (muss einmalig sein) und Passwort ändern sich nur mit Internet.
+      const pw = $("#p-pw").value, btn = $("#profSave");
+      btn.disabled = true; btn.textContent = "Einen Moment…"; $("#profErr").hidden = true;
+      try {
+        if (nameKey(name) !== acct.key) {
+          const key = await store.rename(acct.key, name);
+          localStorage.setItem("account", JSON.stringify({ ...myAccount(), key }));
+        }
+        if (pw !== oldPw) {
+          if (pw.length < 6) throw { code: "auth/weak-password" };
+          await store.changePassword(oldPw, pw);
+          localStorage.setItem("accountPw", pw);
+        }
+      } catch (err) {
+        console.error(err);
+        $("#profErr").textContent = accountError(err); $("#profErr").hidden = false;
+        btn.disabled = false; btn.textContent = "Speichern";
+        return;
+      }
+    }
     saveMyProfile({ ...me, name, photo: draftAvatar });
     toast("Profil gespeichert");
     history.back();
@@ -1362,16 +1570,32 @@ async function startApp() {
     if (store.mode === "cloud") {
       const fromLink = location.hash.includes("familie=") && readCodeFromText(location.hash);
       if (fromLink) {
+        linkCode = fromLink;
         localStorage.setItem("familyCode", fromLink);
         history.replaceState(null, "", location.pathname);
         toast("Willkommen in der Familien-Rezeptsammlung!");
       }
-    }
-    if (!myProfile()) return renderNameSetup(startApp);
+      if (!store._db) $("#app").innerHTML = `<div class="empty">Wird geladen…</div>`;
+      await store.init();
+      const user = store.user();
+      if (!user) return renderAccount();
+      // Angemeldet, aber die Kontodaten fehlen auf diesem Gerät: vom Server holen.
+      if (!myAccount() || myAccount().uid !== user.uid || !myProfile()) {
+        const acc = await store.loadAccount();
+        if (!acc) { await store.logout(); return; }
+        rememberAccount(user.uid, acc);
+      }
+    } else if (!myProfile()) return renderNameSetup(startApp);
     if (store.mode === "cloud") {
       const family = localStorage.getItem("familyCode");
       if (!family) return renderWelcome();
-      if (store._fs) return render();   // schon verbunden (z. B. nach der Namenseingabe)
+      // Die Sammlung im Konto merken, damit sie auf anderen Geräten gleich da ist.
+      const acct = myAccount();
+      if (acct.family !== family) {
+        store.saveAccount({ family });
+        localStorage.setItem("account", JSON.stringify({ ...acct, family }));
+      }
+      if (store._started) return render();   // schon verbunden (z. B. nach der Anmeldung)
       $("#app").innerHTML = `<div class="empty">Rezepte werden geladen…</div>`;
       await store.start(onRecipes, family);
       store.watchMembers(onMembers);

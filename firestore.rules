@@ -34,5 +34,24 @@ service cloud.firestore {
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40;
     }
+    // Kontonamen: jeden Namen gibt es nur einmal. Zum Anmelden kann ein einzelner
+    // Name nachgeschlagen werden, eine Liste aller Namen gibt es nicht.
+    match /namen/{name} {
+      allow get: if true;
+      allow create: if request.auth != null
+        && name.size() <= 400
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+    // Konten: jeder sieht und ändert nur sein eigenes.
+    match /konten/{konto} {
+      allow read: if request.auth != null && request.auth.uid == konto;
+      allow create, update: if request.auth != null && request.auth.uid == konto
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+    }
   }
 }

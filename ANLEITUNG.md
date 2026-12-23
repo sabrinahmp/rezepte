@@ -44,6 +44,14 @@ seine Rezepte nur für sich.
 7. Es erscheint ein Code-Block mit `const firebaseConfig = { apiKey: ... }`.
    **Schick diesen Block an Claude**, oder trag ihn selbst in die Datei
    `firebase-config.js` ein: `null` durch den Teil von `{` bis `}` ersetzen.
+8. Für die Konten (Name + Passwort): links **Build → Authentication → Los gehts**,
+   dann Reiter **Sign-in method** → **E-Mail-Adresse/Passwort** aktivieren → **Speichern**.
+
+> **Passwort vergessen?** Ist man auf keinem Gerät mehr angemeldet, kann die
+> Firebase-Besitzerin das Konto löschen: unter **Authentication → Users** das Konto
+> löschen (Name steht dort nicht, aber das Datum der letzten Anmeldung) und unter
+> **Firestore Database → Daten → namen** das Dokument mit dem Namen löschen.
+> Danach kann die Person das Konto mit demselben Namen neu anlegen.
 
 > Die Werte in `firebaseConfig` sind **kein Passwort**. Sie dürfen öffentlich sein.
 > Geschützt werden die Rezepte durch die Regeln aus Schritt 5 und den geheimen
