@@ -47,7 +47,7 @@ service cloud.firestore {
     }
     // Konten: jeder sieht und ändert nur sein eigenes.
     match /konten/{konto} {
-      allow read: if request.auth != null && request.auth.uid == konto;
+      allow read, delete: if request.auth != null && request.auth.uid == konto;
       allow create, update: if request.auth != null && request.auth.uid == konto
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0

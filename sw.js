@@ -1,6 +1,6 @@
 // Offline-Modus: speichert die App-Dateien auf dem Handy.
 // Die Rezepte selbst speichert Firebase offline (bzw. IndexedDB im Nur-dieses-Handy-Modus).
-const CACHE = "familienrezepte-v13";
+const CACHE = "familienrezepte-v14";
 const FILES = ["./", "index.html", "firebase-config.js", "manifest.json", "icon-192.png", "icon-512.png"];
 const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/";
 

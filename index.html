@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Familienrezepte</title>
+<title>Rezepte</title>
 <meta name="theme-color" content="#c2410c">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -157,6 +157,9 @@
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
   .detail-cols > section > h2:first-child { margin-top: 8px; }
+  /* Mehr Abstand zwischen Zutaten, Zubereitung und Notizen */
+  .col-steps { margin-top: 36px; }
+  .col-steps h2 + .fmt + h2 { margin-top: 36px; }
   .dur-row { display: flex; align-items: center; gap: 6px; }
   .dur-row .field { flex: 1; min-width: 0; text-align: center; padding-left: 6px; padding-right: 6px; }
   .dur-row span { color: var(--muted); font-size: .9rem; }
@@ -188,6 +191,7 @@
     /* Rezept: Zutaten links, Zubereitung rechts */
     .detail-cols { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 40px; align-items: start; }
     .detail-cols .col-ing { position: sticky; top: 84px; }
+    .col-steps { margin-top: 0; }
     .list { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px; }
   }
 </style>
@@ -195,7 +199,7 @@
 <body>
 <header>
   <button class="icon-btn" id="back" aria-label="Zurück" hidden>←</button>
-  <h1 id="title">Familienrezepte</h1>
+  <h1 id="title">Rezepte</h1>
   <button class="icon-btn" id="favTop" aria-label="Favorit" hidden>♡</button>
   <button class="icon-btn" id="menuBtn" aria-label="Menü">⋮</button>
 </header>
@@ -388,6 +392,16 @@ const cloudStore = {
     }
   },
   logout() { return this._au.signOut(this._auth); },
+  // Konto endgültig löschen: Name freigeben, Kontodaten und Anmeldung entfernen.
+  // Rezepte und das Profil in der Sammlung bleiben, damit man sieht, wer was eingetragen hat.
+  async deleteAccount(password) {
+    const fs = this._fs, au = this._au, user = this.user(), acct = myAccount();
+    // Vorher frisch anmelden: Firebase verlangt das zum Löschen.
+    await au.reauthenticateWithCredential(user, au.EmailAuthProvider.credential(user.email, password));
+    if (acct && acct.key) await fs.deleteDoc(this._nameRef(acct.key));
+    await fs.deleteDoc(this._accRef(user.uid)).catch(e => console.warn("Kontodaten nicht gelöscht:", e.code));
+    await user.delete();   // meldet ab → App startet bei "Konto erstellen"
+  },
 
   async start(onChange, family) {
     await this.init();
@@ -678,7 +692,7 @@ function toast(msg, ms = 2600) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms);
 }
 function showError(msg) {
-  setHeader({ title: "Familienrezepte" });
+  setHeader({ title: "Rezepte" });
   $("#app").innerHTML = `<div class="empty">⚠️<br>${esc(msg)}</div>`;
 }
 async function shareOrCopy(data, copiedMsg) {
@@ -746,7 +760,7 @@ function onMembers(list) {
 
 /* ================= Erster Start: Namen eingeben ================= */
 function renderNameSetup(done) {
-  setHeader({ title: "Familienrezepte" });
+  setHeader({ title: "Rezepte" });
   $("#app").innerHTML = `
     <form class="welcome" id="nameForm">
       <div class="big">👋</div>
@@ -768,7 +782,7 @@ function renderNameSetup(done) {
 function renderAccount(mode = "register") {
   const legacy = myProfile();   // Profil von vor den Konten: Name und Rezepte übernehmen
   const reg = mode === "register";
-  setHeader({ title: "Familienrezepte" });
+  setHeader({ title: "Rezepte" });
   $("#app").innerHTML = `
     <form class="welcome account" id="accForm">
       <div class="big">👋</div>
@@ -814,7 +828,7 @@ function setHeader({ title, back, fav, menu, fab }) {
 
 /* ================= Erster Start: Sammlung anlegen oder beitreten ================= */
 function renderWelcome() {
-  setHeader({ title: "Familienrezepte" });
+  setHeader({ title: "Rezepte" });
   $("#app").innerHTML = `
     <div class="welcome">
       <div class="big">🍲</div>
@@ -911,7 +925,7 @@ function matchesQuery(r, q) {
 }
 
 function renderList() {
-  setHeader({ title: "Familienrezepte", menu: true, fab: true });
+  setHeader({ title: "Rezepte", menu: true, fab: true });
   // Filter entfernen, deren Kategorie/Person es nicht mehr gibt.
   for (const t of [...state.sel]) if (!filterInfo(t)) state.sel.delete(t);
   const q = state.query.trim().toLowerCase();
@@ -1014,14 +1028,14 @@ function renderMenu() {
    Zeigt eine Frage mit "Abbrechen" und "Fortfahren", optional mit Eingabefeld.
    Ergebnis: null = abgebrochen, sonst true bzw. der eingegebene Text.            */
 // Linker Knopf → false, Tippen daneben → null (nichts tun).
-function askDialog({ title, text, input, okLabel = "Fortfahren", cancelLabel = "Abbrechen", danger = false }) {
+function askDialog({ title, text, input, inputType = "text", okLabel = "Fortfahren", cancelLabel = "Abbrechen", danger = false }) {
   return new Promise(resolve => {
     const wrap = document.createElement("div");
     wrap.className = "dialog-backdrop";
     wrap.innerHTML = `
       <form class="dialog" role="dialog" aria-modal="true">
         <h3>${esc(title)}</h3>
-        ${input !== undefined ? `<input class="field" maxlength="40" required value="${esc(input)}">` : ""}
+        ${input !== undefined ? `<input class="field" type="${inputType}" maxlength="${inputType === "password" ? 60 : 40}" required value="${esc(input)}">` : ""}
         <p>${esc(text)}</p>
         <div class="dialog-actions">
           <button type="button" class="btn" data-cancel>${esc(cancelLabel)}</button>
@@ -1222,12 +1236,38 @@ function renderProfile() {
       ${pwField("p-pw", oldPw, "Neues Passwort (mind. 6 Zeichen)", "new-password")}` : ""}
       <p class="form-error" id="profErr" hidden></p>
       <div class="actions"><button class="btn primary full" type="submit" id="profSave">Speichern</button></div>
-      ${acct ? `<div class="actions" style="margin-top:12px"><button type="button" class="btn full" id="logoutBtn">Abmelden</button></div>` : ""}
+      ${acct ? `<div class="actions" style="margin-top:12px">
+        <button type="button" class="btn full" id="logoutBtn">Ausloggen</button>
+        <button type="button" class="btn danger full" id="deleteAccBtn">Konto löschen</button>
+      </div>` : ""}
     </form>`;
   wireEyes();
   if ($("#logoutBtn")) $("#logoutBtn").onclick = async () => {
-    const ok = await askDialog({ title: "Abmelden?", text: "Du kannst dich jederzeit mit Name und Passwort wieder anmelden.", okLabel: "Abmelden" });
+    const ok = await askDialog({ title: "Ausloggen?", text: "Du kannst dich jederzeit mit Name und Passwort wieder einloggen.", okLabel: "Ausloggen" });
     if (ok) store.logout().catch(e => toast(accountError(e)));
+  };
+  if ($("#deleteAccBtn")) $("#deleteAccBtn").onclick = async () => {
+    const ok = await askDialog({ title: "Konto löschen?",
+      text: "Dein Konto wird endgültig gelöscht und dein Name wird frei. Deine Rezepte bleiben in der Sammlung. Das kann nicht rückgängig gemacht werden.",
+      okLabel: "Konto löschen", danger: true });
+    if (!ok) return;
+    // Ist das Passwort auf diesem Gerät nicht gespeichert, einmal danach fragen.
+    let pw = localStorage.getItem("accountPw");
+    if (!pw) {
+      pw = await askDialog({ title: "Passwort bestätigen", text: "Bitte gib zur Sicherheit dein Passwort ein.",
+        input: "", inputType: "password", okLabel: "Konto löschen", danger: true });
+      if (!pw) return;
+    }
+    const btn = $("#deleteAccBtn");
+    btn.disabled = true; btn.textContent = "Einen Moment…"; $("#profErr").hidden = true;
+    try {
+      await store.deleteAccount(pw);
+      toast("Konto gelöscht");
+    } catch (err) {
+      console.error(err);
+      $("#profErr").textContent = accountError(err); $("#profErr").hidden = false;
+      btn.disabled = false; btn.textContent = "Konto löschen";
+    }
   };
   const preview = () => {
     $("#avatarPreview").innerHTML = avatarHTML({ id: me.id, name: $("#p-name").value || me.name, photo: draftAvatar }, 120);
