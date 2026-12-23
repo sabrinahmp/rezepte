@@ -8,6 +8,8 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rezepte">
 <style>
   :root {
     --bg: #fdf8f3; --card: #fff; --text: #2b2118; --muted: #7a6a5c;
@@ -154,6 +156,29 @@
     padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none;
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
+  .detail-cols > section > h2:first-child { margin-top: 8px; }
+
+  /* ---------- Tablet und großer Bildschirm ---------- */
+  @media (min-width: 700px) {
+    html, body { font-size: 17px; }
+    header { padding-left: max(24px, calc((100% - 1200px) / 2)); padding-right: max(24px, calc((100% - 1200px) / 2)); }
+    main { padding: 24px 24px 110px; }
+    main.wide { max-width: 1240px; }
+    .list { gap: 16px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+    .card .t { font-size: 1.05rem; }
+    .hero { margin: 0 0 20px; border-radius: 16px; aspect-ratio: auto; height: min(42vh, 420px); }
+    .hero.nophoto { height: 160px; }
+    .fab { right: max(24px, calc((100% - 1200px) / 2)); bottom: calc(env(safe-area-inset-bottom) + 28px); }
+    .editor-text { padding: 24px max(24px, calc((100% - 860px) / 2)); }
+    .editor-tools { padding-left: max(12px, calc((100% - 860px) / 2)); }
+    .dialog { max-width: 440px; }
+  }
+  @media (min-width: 960px) {
+    /* Rezept: Zutaten links, Zubereitung rechts */
+    .detail-cols { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 40px; align-items: start; }
+    .detail-cols .col-ing { position: sticky; top: 84px; }
+    .list { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px; }
+  }
 </style>
 </head>
 <body>
@@ -547,6 +572,8 @@ window.addEventListener("hashchange", () => {
 function render() {
   if (!ready) return;
   const [view, id] = location.hash.slice(1).split("/");
+  // Liste und Rezept nutzen auf großen Bildschirmen die ganze Breite, Formulare bleiben schmal.
+  $("#app").classList.toggle("wide", !view || view === "r");
   if (view === "r" && id) return renderDetail(id);
   if (view === "edit") return renderEdit(id);
   if (view === "menu") return renderMenu();
@@ -1003,10 +1030,12 @@ function renderDetail(id) {
   const factor = r.servings ? detailServings / r.servings : 1;
   const steps = stepsText(r).trim();
   $("#app").innerHTML = `
-    <div class="hero" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : recipeIcon(r)}</div>
+    <div class="hero${r.photo ? "" : " nophoto"}" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : recipeIcon(r)}</div>
     ${recipeCats(r).length ? `<div class="chips wrap" style="padding-top:0">${recipeCats(r).map(id =>
       `<button class="chip" data-goto="c:${esc(id)}">${catLabel(categories[id])}</button>`).join("")}</div>` : ""}
     ${r.time ? `<div class="meta"><span>⏱ ${esc(r.time)}</span></div>` : ""}
+    <div class="detail-cols">
+    <section class="col-ing">
     <h2>Zutaten</h2>
     ${r.servings ? `<div class="servings">
       <button id="minus" aria-label="Weniger">−</button>
@@ -1017,8 +1046,12 @@ function renderDetail(id) {
       const { q, text } = scaleLine(line, factor);
       return `<li data-i="${i}" class="${checked.has(i) ? "done" : ""}"><span class="q">${esc(q)}</span><span>${esc(text)}</span></li>`;
     }).join("")}</ul>
+    </section>
+    <section class="col-steps">
     ${steps ? `<h2>Zubereitung</h2><div class="fmt">${formatText(steps)}</div>` : ""}
     ${r.notes ? `<h2>Notizen</h2><p>${esc(r.notes).replace(/\n/g, "<br>")}</p>` : ""}
+    </section>
+    </div>
     <div class="actions">
       <button class="btn primary" id="shareBtn">📤 Teilen</button>
       <button class="btn" id="editBtn">✏️ Bearbeiten</button>
@@ -1295,7 +1328,10 @@ window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); instal
 window.addEventListener("appinstalled", () => { installPrompt = null; refreshMenu(); toast("App installiert 🎉 Du findest sie auf dem Startbildschirm."); });
 async function installApp() {
   if (!installPrompt) {
-    return toast("Im Chrome-Menü ⋮ auf „Installieren und Verknüpfung erstellen“ tippen", 6000);
+    const apple = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    return toast(apple
+      ? "In Safari unten/oben auf das Teilen-Symbol tippen und „Zum Home-Bildschirm“ wählen"
+      : "Im Chrome-Menü ⋮ auf „Installieren und Verknüpfung erstellen“ tippen", 7000);
   }
   installPrompt.prompt();
   await installPrompt.userChoice;
