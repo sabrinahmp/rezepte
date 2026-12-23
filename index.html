@@ -69,8 +69,12 @@
   ul.ing li:last-child { border-bottom: 0; }
   ul.ing li.done { color: var(--muted); text-decoration: line-through; }
   ul.ing .q { font-weight: 600; min-width: 4.5ch; }
-  ol.steps { padding-left: 1.4em; margin: 0; }
-  ol.steps li { margin-bottom: 10px; }
+  .fmt-ol, .fmt-ul { list-style: none; margin: 0 0 6px; padding: 0; }
+  .fmt-ol li, .fmt-ul li { position: relative; padding-left: 2em; margin-bottom: 8px; }
+  .fmt-ol li::before { content: attr(data-n); position: absolute; left: 0; font-weight: 700; color: var(--accent); }
+  .fmt-ul li::before { content: "•"; position: absolute; left: .5em; font-weight: 700; color: var(--accent); }
+  .fmt-p { margin: 0 0 8px; }
+  .fmt-gap { height: 10px; }
   .actions { display: flex; gap: 12px; margin-top: 32px; flex-wrap: wrap; }
 
   label { display: block; font-weight: 600; margin: 16px 0 6px; }
@@ -108,6 +112,26 @@
   .author .chev { color: var(--muted); font-size: 1.3rem; }
   .author small { display: block; color: var(--muted); font-size: .8rem; }
   .author b { font-weight: 600; }
+  body.no-scroll { overflow: hidden; }
+  .editor { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column;
+    height: 100dvh; }
+  .editor-head { background: var(--accent); color: #fff; display: flex; align-items: center; gap: 8px;
+    padding: calc(env(safe-area-inset-top) + 10px) 12px 10px; }
+  .editor-head h2 { flex: 1; margin: 0; font-size: 1.15rem; }
+  .editor-done { background: #fff; color: var(--accent); border: 0; border-radius: 999px; padding: 8px 16px;
+    font-weight: 700; cursor: pointer; }
+  .editor-tools { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--card);
+    overflow-x: auto; }
+  .editor-tools button { flex: none; border: 1px solid var(--line); background: var(--bg); border-radius: 10px;
+    padding: 8px 14px; font-weight: 600; cursor: pointer; }
+  .editor-tools button:active { background: var(--accent-soft); }
+  .editor-text { flex: 1; width: 100%; border: 0; resize: none; padding: 16px; font-size: 1.05rem; line-height: 1.6;
+    background: var(--card); outline: none; }
+  .text-preview { width: 100%; min-height: 72px; text-align: left; cursor: pointer; padding: 12px 14px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--card); position: relative; }
+  .text-preview .placeholder { color: var(--muted); }
+  .text-preview .edit-hint { position: absolute; top: 8px; right: 10px; font-size: 1rem; }
+  .text-preview .ing-line { margin: 0 0 4px; }
   .cat-add { display: flex; gap: 8px; margin-bottom: 16px; }
   .cat-add .field { flex: 1; }
   .cat-list li { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; }
@@ -152,11 +176,20 @@ const FIREBASE = "https://www.gstatic.com/firebasejs/13.5.1/";
    Die Kategorien gehören der ganzen Familie (in Firebase gespeichert) und können im
    Menü bearbeitet werden. Jede Kategorie hat eine feste Kennung (id), damit beim
    Umbenennen alle Rezepte ihre Kategorie behalten. Ein Rezept kann mehrere haben.   */
+// [Name, Symbol, ab Version]. Neue Standard-Kategorien bekommen eine höhere Version,
+// damit bestehende Sammlungen sie einmalig ergänzt bekommen.
 const DEFAULT_CATEGORIES = [
-  ["Kochen", "🍲"], ["Backen", "🥐"], ["Kuchen", "🎂"], ["Dessert", "🍮"], ["Salat", "🥗"],
-  ["Suppe", "🥣"], ["Frühstück", "🍳"], ["Getränk", "🥤"], ["Nudeln", "🍝"], ["Reis", "🍚"],
-  ["Kartoffeln", "🥔"], ["Vegetarisch", "🥕"], ["Vegan", "🌱"], ["Sonstiges", "🍽️"]
+  ["Kochen", "🍲", 1], ["Backen", "🥐", 1], ["Kuchen", "🎂", 1], ["Dessert", "🍮", 1], ["Salat", "🥗", 1],
+  ["Suppe", "🥣", 1], ["Frühstück", "🍳", 1], ["Getränk", "🥤", 1], ["Nudeln", "🍝", 1], ["Reis", "🍚", 1],
+  ["Kartoffeln", "🥔", 1], ["Vegetarisch", "🥕", 1], ["Vegan", "🌱", 1], ["Sonstiges", "🍽️", 1],
+  ["Backofen", "🔥", 2], ["Pfanne", "🥘", 2], ["Topf", "🫕", 2], ["Airfryer", "🌬️", 2], ["Mikrowelle", "⏲️", 2]
 ];
+const CATS_VERSION = 2;
+// Standard-Kategorien, die seit Version "since" dazugekommen sind und noch fehlen.
+const missingDefaults = (existing, since) => DEFAULT_CATEGORIES
+  .filter(([name, , v]) => v > since)
+  .map(([name, icon]) => ({ id: slug(name), name, icon }))
+  .filter(c => !existing.some(x => x.id === c.id || x.name.toLowerCase() === c.name.toLowerCase()));
 const slug = name => String(name).toLowerCase()
   .replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -221,7 +254,10 @@ const localStore = {
   watchCategories(onCats) {
     this._onCats = onCats;
     let list = this._cats();
-    if (!list) { list = defaultCategories(); localStorage.setItem("categories", JSON.stringify(list)); }
+    if (!list) { list = defaultCategories(); localStorage.setItem("catsVersion", CATS_VERSION); }
+    const have = +(localStorage.getItem("catsVersion") || 1);
+    if (have < CATS_VERSION) { list = list.concat(missingDefaults(list, have)); localStorage.setItem("catsVersion", CATS_VERSION); }
+    localStorage.setItem("categories", JSON.stringify(list));
     onCats(list);
   },
   putCategory(c) { this._saveCats((this._cats() || []).filter(x => x.id !== c.id).concat(c)); },
@@ -276,15 +312,24 @@ const cloudStore = {
   // mehrere Handys gleichzeitig keine doppelten anlegen.
   watchCategories(onCats) {
     const seededKey = "catsSeeded:" + this._family;
-    this._fs.onSnapshot(this._catsCol, { includeMetadataChanges: false },
+    const versionKey = "catsVersion:" + this._family;
+    this._fs.onSnapshot(this._catsCol,
       snap => {
         if (snap.empty && !snap.metadata.fromCache && !localStorage.getItem(seededKey)) {
           localStorage.setItem(seededKey, "1");
+          localStorage.setItem(versionKey, CATS_VERSION);
           defaultCategories().forEach(c => this.putCategory(c));
           return;
         }
+        const list = snap.docs.map(d => d.data());
         if (!snap.empty) localStorage.setItem(seededKey, "1");
-        onCats(snap.docs.map(d => d.data()));
+        // Neue Standard-Kategorien einmalig ergänzen (nur mit Stand vom Server).
+        const have = +(localStorage.getItem(versionKey) || 1);
+        if (!snap.empty && !snap.metadata.fromCache && have < CATS_VERSION) {
+          localStorage.setItem(versionKey, CATS_VERSION);
+          missingDefaults(list, have).forEach(c => this.putCategory(c));
+        }
+        onCats(list);
       },
       err => {
         console.error("Kategorien nicht lesbar:", err.code);
@@ -407,6 +452,35 @@ function scaleLine(line, factor) {
   if (m[2]) q += "–" + fmtNum(parseNum(m[2]) * factor);
   return { q, text: m[3] };
 }
+
+/* ================= Zubereitung: so anzeigen, wie eingegeben =================
+   Zeilen mit "1." / "2)" werden als nummerierte Liste gezeigt (mit den eingegebenen
+   Zahlen), Zeilen mit "•" oder "-" als Aufzählung, alles andere als normaler Text.  */
+const OL_RE = /^\s*(\d+)[.)]\s+(.*)$/, UL_RE = /^\s*[-•*]\s+(.*)$/;
+function formatText(text) {
+  let html = "", list = null;
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if ((m = line.match(OL_RE))) {
+      if (list !== "ol") { close(); html += `<ol class="fmt-ol">`; list = "ol"; }
+      html += `<li data-n="${esc(m[1])}.">${esc(m[2])}</li>`;
+    } else if ((m = line.match(UL_RE))) {
+      if (list !== "ul") { close(); html += `<ul class="fmt-ul">`; list = "ul"; }
+      html += `<li>${esc(m[1])}</li>`;
+    } else if (!line.trim()) {
+      close(); html += `<div class="fmt-gap"></div>`;
+    } else {
+      close(); html += `<p class="fmt-p">${esc(line)}</p>`;
+    }
+  }
+  close();
+  return html;
+}
+// Ältere Rezepte wurden automatisch nummeriert: einmalig in dieselbe Schreibweise bringen.
+const stepsText = r => r.stepsFormat ? r.steps
+  : r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean).map((s, i) => `${i + 1}. ${s}`).join("\n");
 
 /* ================= Foto verkleinern (damit es schnell lädt und wenig Platz braucht) ================= */
 function shrinkPhoto(file) {
@@ -718,6 +792,99 @@ function askDialog({ title, text, input, okLabel = "Fortfahren", danger = false 
   });
 }
 
+/* ================= Vollbild-Editor für Zutaten / Zubereitung =================
+   Öffnet sich über dem Formular. "Fertig", der Zurück-Pfeil und die Zurück-Taste
+   des Handys übernehmen den Text. Mit listTools gibt es Knöpfe für Listen.       */
+function openTextEditor({ title, value, placeholder, listTools }) {
+  return new Promise(resolve => {
+    const wrap = document.createElement("div");
+    wrap.className = "editor";
+    wrap.innerHTML = `
+      <div class="editor-head">
+        <button class="icon-btn" data-done aria-label="Zurück">←</button>
+        <h2>${esc(title)}</h2>
+        <button class="editor-done" data-done>Fertig</button>
+      </div>
+      ${listTools ? `<div class="editor-tools">
+        <button type="button" data-list="ol">1. Nummerierte Liste</button>
+        <button type="button" data-list="ul">• Aufzählung</button>
+      </div>` : ""}
+      <textarea class="editor-text" placeholder="${esc(placeholder)}"></textarea>`;
+    document.body.appendChild(wrap);
+    document.body.classList.add("no-scroll");
+    const ta = wrap.querySelector("textarea");
+    ta.value = value || "";
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+
+    let closed = false;
+    const finish = fromBack => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener("popstate", onPop);
+      wrap.remove();
+      document.body.classList.remove("no-scroll");
+      if (!fromBack) history.back();   // den Eintrag für "Zurück" wieder entfernen
+      resolve(ta.value.replace(/\s+$/, ""));
+    };
+    // Zurück-Taste des Handys schließt nur den Editor, nicht das ganze Formular.
+    history.pushState({ editor: true }, "");
+    const onPop = () => finish(true);
+    window.addEventListener("popstate", onPop);
+    wrap.querySelectorAll("[data-done]").forEach(b => b.onclick = () => finish(false));
+
+    if (listTools) {
+      wrap.querySelectorAll("[data-list]").forEach(b => {
+        b.onpointerdown = e => e.preventDefault();   // Tastatur und Markierung bleiben erhalten
+        b.onclick = () => toggleList(ta, b.dataset.list);
+      });
+      ta.addEventListener("beforeinput", e => continueList(ta, e));
+    }
+  });
+}
+// Text im Feld ersetzen, so dass "Rückgängig" der Tastatur weiter funktioniert.
+function replaceRange(ta, from, to, text) {
+  ta.focus();
+  ta.setSelectionRange(from, to);
+  if (!document.execCommand("insertText", false, text)) ta.setRangeText(text, from, to, "end");
+}
+// Knopf "1." bzw. "•": markierte Zeilen (oder die aktuelle) zur Liste machen – nochmal drücken entfernt sie.
+function toggleList(ta, kind) {
+  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const from = v.lastIndexOf("\n", s - 1) + 1;
+  let to = v.indexOf("\n", e); if (to < 0) to = v.length;
+  const lines = v.slice(from, to).split("\n");
+  const strip = l => l.replace(/^\s*\d+[.)]\s+/, "").replace(/^\s*[-•*]\s+/, "");
+  const isKind = l => (kind === "ol" ? OL_RE : UL_RE).test(l);
+  const filled = lines.filter(l => l.trim());
+  const remove = filled.length > 0 && filled.every(isKind);
+  // Nummerierung an eine Liste direkt darüber anschließen.
+  const above = v.slice(0, Math.max(0, from - 1)).split("\n").pop();
+  let n = kind === "ol" && OL_RE.test(above) ? +above.match(OL_RE)[1] + 1 : 1;
+  const out = lines.map(l => {
+    if (remove) return strip(l);
+    if (!l.trim() && lines.length > 1) return l;
+    return (kind === "ol" ? `${n++}. ` : "• ") + strip(l);
+  }).join("\n");
+  replaceRange(ta, from, to, out);
+  const end = from + out.length;
+  ta.setSelectionRange(lines.length > 1 ? from : end, end);
+}
+// Enter in einer Liste: nächste Nummer bzw. nächster Punkt; Enter auf leerem Punkt beendet die Liste.
+function continueList(ta, e) {
+  if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
+  const v = ta.value, s = ta.selectionStart;
+  if (s !== ta.selectionEnd) return;
+  const from = v.lastIndexOf("\n", s - 1) + 1;
+  const line = v.slice(from, s);
+  const ol = line.match(/^(\s*)(\d+)([.)])\s+(.*)$/), ul = line.match(/^(\s*)([-•*])\s+(.*)$/);
+  if (!ol && !ul) return;
+  e.preventDefault();
+  const content = ol ? ol[4] : ul[3];
+  if (!content.trim()) { replaceRange(ta, from, s, ""); return; }   // leerer Punkt: Liste beenden
+  replaceRange(ta, s, s, "\n" + (ol ? `${ol[1]}${+ol[2] + 1}${ol[3]} ` : `${ul[1]}${ul[2]} `));
+}
+
 /* ================= Kategorien bearbeiten ================= */
 const FOR_ALL = "Diese Änderung gilt für alle in der Familie.";
 const nameTaken = (name, exceptId) => catList().some(c => c.id !== exceptId && c.name.toLowerCase() === name.toLowerCase());
@@ -820,7 +987,7 @@ function renderDetail(id) {
   if (detailId !== id) { detailId = id; detailServings = r.servings || 4; checked = new Set(); }
   setHeader({ title: r.title, back: true, fav: isFav(r.id) });
   const factor = r.servings ? detailServings / r.servings : 1;
-  const steps = r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  const steps = stepsText(r).trim();
   $("#app").innerHTML = `
     <div class="hero" style="${r.photo ? `background-image:url(${esc(r.photo)})` : ""}">${r.photo ? "" : recipeIcon(r)}</div>
     ${recipeCats(r).length ? `<div class="chips wrap" style="padding-top:0">${recipeCats(r).map(id =>
@@ -836,7 +1003,7 @@ function renderDetail(id) {
       const { q, text } = scaleLine(line, factor);
       return `<li data-i="${i}" class="${checked.has(i) ? "done" : ""}"><span class="q">${esc(q)}</span><span>${esc(text)}</span></li>`;
     }).join("")}</ul>
-    ${steps.length ? `<h2>Zubereitung</h2><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+    ${steps ? `<h2>Zubereitung</h2><div class="fmt">${formatText(steps)}</div>` : ""}
     ${r.notes ? `<h2>Notizen</h2><p>${esc(r.notes).replace(/\n/g, "<br>")}</p>` : ""}
     <div class="actions">
       <button class="btn primary" id="shareBtn">📤 Teilen</button>
@@ -885,8 +1052,8 @@ function recipeAsText(r, servings) {
   if (info.length) lines.push(info.join(" · "));
   lines.push("", "*Zutaten*");
   for (const l of r.ingredients) { const { q, text } = scaleLine(l, factor); lines.push("• " + (q ? q + " " : "") + text); }
-  const steps = r.steps.split(/\n+/).map(s => s.trim()).filter(Boolean);
-  if (steps.length) { lines.push("", "*Zubereitung*"); steps.forEach((s, i) => lines.push(`${i + 1}. ${s}`)); }
+  const steps = stepsText(r).trim();
+  if (steps) lines.push("", "*Zubereitung*", steps);
   if (r.notes) lines.push("", "*Notizen*", r.notes);
   return lines.join("\n");
 }
@@ -919,11 +1086,11 @@ function renderEdit(id) {
           <input class="field" id="f-time" maxlength="40" value="${esc(r.time)}" placeholder="z. B. 45 Min."></div>
       </div>
 
-      <label for="f-ing">Zutaten <small>– eine pro Zeile, Menge zuerst</small></label>
-      <textarea class="field" id="f-ing" placeholder="500 g Mehl&#10;3 Eier&#10;1/2 TL Salz&#10;200 ml Milch">${esc(r.ingredients.join("\n"))}</textarea>
+      <label>Zutaten</label>
+      <button type="button" class="text-preview" id="ingPrev"></button>
 
-      <label for="f-steps">Zubereitung <small>– ein Schritt pro Zeile</small></label>
-      <textarea class="field" id="f-steps" placeholder="Ofen auf 180 °C vorheizen.&#10;Mehl und Eier verrühren.">${esc(r.steps)}</textarea>
+      <label>Zubereitung</label>
+      <button type="button" class="text-preview" id="stepsPrev"></button>
 
       <label for="f-notes">Notizen <small>(optional)</small></label>
       <textarea class="field" id="f-notes" style="min-height:70px" placeholder="z. B. Schmeckt auch mit Birnen.">${esc(r.notes)}</textarea>
@@ -931,6 +1098,29 @@ function renderEdit(id) {
       <div class="actions"><button class="btn primary full" type="submit">Speichern</button></div>
     </form>`;
 
+  // Zutaten und Zubereitung werden im Vollbild-Editor bearbeitet; hier nur die Vorschau.
+  let draftIng = r.ingredients.join("\n");
+  let draftSteps = stepsText(r);
+  const showPreviews = () => {
+    const ing = draftIng.split("\n").map(s => s.trim()).filter(Boolean);
+    $("#ingPrev").innerHTML = `<span class="edit-hint">✏️</span>` + (ing.length
+      ? ing.map(l => `<p class="ing-line">${esc(l)}</p>`).join("")
+      : `<span class="placeholder">Zutaten eintragen</span>`);
+    $("#stepsPrev").innerHTML = `<span class="edit-hint">✏️</span>` + (draftSteps.trim()
+      ? `<div class="fmt">${formatText(draftSteps)}</div>`
+      : `<span class="placeholder">Zubereitung eintragen</span>`);
+  };
+  showPreviews();
+  $("#ingPrev").onclick = async () => {
+    draftIng = await openTextEditor({ title: "Zutaten", value: draftIng,
+      placeholder: "Eine Zutat pro Zeile, Menge zuerst:\n500 g Mehl\n3 Eier\n1/2 TL Salz" });
+    showPreviews();
+  };
+  $("#stepsPrev").onclick = async () => {
+    draftSteps = await openTextEditor({ title: "Zubereitung", value: draftSteps, listTools: true,
+      placeholder: "z. B.\n1. Ofen auf 180 °C vorheizen.\n2. Mehl und Eier verrühren." });
+    showPreviews();
+  };
   document.querySelectorAll("#f-cats .chip").forEach(b => b.onclick = () => {
     const id = b.dataset.cid;
     draftCats.has(id) ? draftCats.delete(id) : draftCats.add(id);
@@ -959,8 +1149,9 @@ function renderEdit(id) {
       category: undefined,
       servings: parseInt($("#f-serv").value) || null,
       time: $("#f-time").value.trim(),
-      ingredients: $("#f-ing").value.split("\n").map(s => s.trim()).filter(Boolean),
-      steps: $("#f-steps").value.trim(),
+      ingredients: draftIng.split("\n").map(s => s.trim()).filter(Boolean),
+      steps: draftSteps.trim(),
+      stepsFormat: 2,
       notes: $("#f-notes").value.trim(),
       photo: draftPhoto,
       // Ersteller bleibt beim Bearbeiten durch andere erhalten.
@@ -986,7 +1177,8 @@ function cleanRecipe(r) {
       : r.category ? [slug(r.category)] : [],
     servings: parseInt(r.servings) || null, time: String(r.time || ""),
     ingredients: Array.isArray(r.ingredients) ? r.ingredients.map(String) : [],
-    steps: String(r.steps || ""), notes: String(r.notes || ""), photo: r.photo || null,
+    steps: String(r.steps || ""), stepsFormat: r.stepsFormat ? 2 : 0,
+    notes: String(r.notes || ""), photo: r.photo || null,
     author: r.author ? String(r.author) : null, authorName: String(r.authorName || "").slice(0, 40),
     created: r.created || Date.now(), updated: r.updated || Date.now()
   };
