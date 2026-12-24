@@ -1457,7 +1457,10 @@ function renderDetail(id) {
     showOnly(a === (myProfile() || {}).id ? "mine" : "p:" + a);
   };
   $("#delBtn").onclick = async () => {
-    if (!confirm(`„${r.title}“ wirklich löschen?` + (store.mode === "cloud" ? "\nEs verschwindet dann bei allen in der Familie." : ""))) return;
+    const ok = await askDialog({ title: `„${r.title}“ löschen?`,
+      text: (store.mode === "cloud" ? "Das Rezept verschwindet bei allen in der Familie. " : "") + "Das kann nicht rückgängig gemacht werden.",
+      okLabel: "Löschen", danger: true });
+    if (!ok) return;
     await store.del(id); toast("Rezept gelöscht"); go("");
   };
 }
