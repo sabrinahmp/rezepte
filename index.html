@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Rezepte</title>
 <meta name="theme-color" content="#c2410c">
 <link rel="manifest" href="manifest.json">
@@ -115,8 +115,9 @@
   .author small { display: block; color: var(--muted); font-size: .8rem; }
   .author b { font-weight: 600; }
   body.no-scroll { overflow: hidden; }
-  .editor { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column;
-    height: 100dvh; }
+  /* Höhe wird per Skript auf den sichtbaren Bereich über der Tastatur gesetzt. */
+  .editor { position: fixed; top: 0; left: 0; right: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column;
+    height: 100dvh; overflow: hidden; }
   .editor-head { background: var(--accent); color: #fff; display: flex; align-items: center; gap: 8px;
     padding: calc(env(safe-area-inset-top) + 10px) 12px 10px; }
   .editor-head h2 { flex: 1; margin: 0; font-size: 1.15rem; }
@@ -127,8 +128,8 @@
   .editor-tools button { flex: none; border: 1px solid var(--line); background: var(--bg); border-radius: 10px;
     padding: 8px 14px; font-weight: 600; cursor: pointer; }
   .editor-tools button:active { background: var(--accent-soft); }
-  .editor-text { flex: 1; width: 100%; border: 0; resize: none; padding: 16px; font-size: 1.05rem; line-height: 1.6;
-    background: var(--card); outline: none; }
+  .editor-text { flex: 1; min-height: 0; width: 100%; border: 0; resize: none; padding: 16px; font-size: 1.05rem; line-height: 1.6;
+    background: var(--card); outline: none; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .text-preview { width: 100%; min-height: 72px; text-align: left; cursor: pointer; padding: 12px 14px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--card); position: relative; }
   .text-preview .placeholder { color: var(--muted); }
@@ -1157,14 +1158,47 @@ function openTextEditor({ title, value, placeholder, listTools }) {
     document.body.classList.add("no-scroll");
     const ta = wrap.querySelector("textarea");
     ta.value = value || "";
+
+    // Nur den sichtbaren Bereich über der Handy-Tastatur nutzen, damit die Zeile,
+    // in der man schreibt, nie hinter der Tastatur verschwindet.
+    const vv = window.visualViewport;
+    const fit = () => {
+      wrap.style.height = (vv ? vv.height : window.innerHeight) + "px";
+      wrap.style.top = (vv ? vv.offsetTop : 0) + "px";
+      keepCaretVisible();
+    };
+    // Die Zeile mit dem Cursor im Textfeld sichtbar halten.
+    const keepCaretVisible = () => {
+      if (document.activeElement !== ta) return;
+      const lineH = parseFloat(getComputedStyle(ta).lineHeight) || 26;
+      const before = ta.value.slice(0, ta.selectionEnd);
+      // Position der Cursor-Zeile mit einem unsichtbaren Spiegel-Element messen.
+      const mirror = document.createElement("div");
+      const cs = getComputedStyle(ta);
+      mirror.style.cssText = `position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;
+        width:${ta.clientWidth}px;padding:${cs.padding};font:${cs.font};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing}`;
+      mirror.textContent = before + "\u200b";
+      document.body.appendChild(mirror);
+      const caretY = mirror.scrollHeight;
+      mirror.remove();
+      if (caretY > ta.scrollTop + ta.clientHeight - 8) ta.scrollTop = caretY - ta.clientHeight + lineH;
+      else if (caretY - lineH < ta.scrollTop) ta.scrollTop = Math.max(0, caretY - 2 * lineH);
+    };
+    if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); }
+    window.addEventListener("resize", fit);
+    ta.addEventListener("input", () => requestAnimationFrame(keepCaretVisible));
+    fit();
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
+    requestAnimationFrame(keepCaretVisible);
 
     const initial = ta.value;
     let closed = false;
     const finish = (fromBack, text) => {
       if (closed) return;
       closed = true;
+      if (vv) { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); }
+      window.removeEventListener("resize", fit);
       window.removeEventListener("popstate", onPop);
       wrap.remove();
       document.body.classList.remove("no-scroll");
