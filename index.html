@@ -10,16 +10,44 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Rezepte">
+<script>
+  // Hell/Dunkel vor dem ersten Anzeigen setzen, damit nichts aufblitzt. "auto" = wie das Gerät.
+  (() => {
+    const dark = matchMedia("(prefers-color-scheme: dark)");
+    let choice = "auto";
+    try { choice = localStorage.getItem("theme") || "auto"; } catch {}
+    const apply = () => {
+      const on = choice === "dark" || (choice === "auto" && dark.matches);
+      document.documentElement.dataset.theme = on ? "dark" : "light";
+      document.querySelector('meta[name="theme-color"]').content = on ? "#7c2d0c" : "#c2410c";
+    };
+    window.appTheme = {
+      get: () => choice,
+      set: v => { choice = v; try { localStorage.setItem("theme", v); } catch {} apply(); }
+    };
+    dark.addEventListener("change", apply);
+    apply();
+  })();
+</script>
 <style>
   :root {
     --bg: #fdf8f3; --card: #fff; --text: #2b2118; --muted: #7a6a5c;
     --accent: #c2410c; --accent-soft: #fde7d9; --line: #eadfd4; --danger: #b91c1c;
+    /* accent = Schrift und Linien, fill = Flächen mit weißer Schrift */
+    --fill: #c2410c; --head: #c2410c; --danger-soft: #fee2e2; --toast: #2b2118;
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    --bg: #17120e; --card: #231c17; --text: #f3e9e0; --muted: #b3a294;
+    --accent: #ff9d6b; --accent-soft: #43291b; --line: #40342b; --danger: #ff9a93;
+    --fill: #c2410c; --head: #7c2d0c; --danger-soft: #4a201d; --toast: #54453a;
+    color-scheme: dark;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
     font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   button, input, select, textarea { font: inherit; color: inherit; }
-  header { position: sticky; top: 0; z-index: 5; background: var(--accent); color: #fff;
+  header { position: sticky; top: 0; z-index: 5; background: var(--head); color: #fff;
     padding: calc(env(safe-area-inset-top) + 12px) 16px 12px; display: flex; align-items: center; gap: 12px; }
   header h1 { font-size: 1.25rem; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .icon-btn { background: none; border: 0; color: inherit; font-size: 1.5rem; line-height: 1;
@@ -32,7 +60,7 @@
   .chips::-webkit-scrollbar { display: none; }
   .chip { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
     padding: 6px 14px; cursor: pointer; }
-  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chip.on { background: var(--fill); border-color: var(--fill); color: #fff; }
   .chips.wrap { flex-wrap: wrap; overflow: visible; }
   .chips.suggest { padding-bottom: 0; }
   .chips.suggest .chip { border-style: dashed; }
@@ -54,7 +82,7 @@
   .empty { text-align: center; color: var(--muted); padding: 48px 16px; }
 
   .fab { position: fixed; right: 20px; bottom: calc(env(safe-area-inset-bottom) + 20px); width: 60px; height: 60px;
-    border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 2rem;
+    border-radius: 50%; border: 0; background: var(--fill); color: #fff; font-size: 2rem;
     box-shadow: 0 4px 14px rgba(0,0,0,.25); cursor: pointer; }
 
   .hero { margin: -16px -16px 16px; aspect-ratio: 16/10; background: var(--accent-soft) center/cover;
@@ -86,8 +114,8 @@
   .row { display: flex; gap: 12px; } .row > div { flex: 1; }
   .btn { border: 0; border-radius: 10px; padding: 12px 18px; cursor: pointer; font-weight: 600;
     background: var(--accent-soft); color: var(--accent); }
-  .btn.primary { background: var(--accent); color: #fff; }
-  .btn.danger { background: #fee2e2; color: var(--danger); }
+  .btn.primary { background: var(--fill); color: #fff; }
+  .btn.danger { background: var(--danger-soft); color: var(--danger); }
   .btn.full { width: 100%; }
   .photo-pick { border: 2px dashed var(--line); border-radius: 12px; aspect-ratio: 16/10; display: grid; place-items: center;
     color: var(--muted); cursor: pointer; background: var(--card) center/cover; }
@@ -102,6 +130,11 @@
   .menu-list .lbl { flex: 1; }
   .menu-list .chev { color: var(--muted); }
   .menu-list .profile-row { padding: 18px 16px; font-weight: 600; font-size: 1.15rem; }
+
+  .theme-row { display: flex; align-items: center; gap: 14px; padding: 10px 16px; font-size: 1.05rem; }
+  .menu-list .theme-pick { display: flex; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+  .menu-list .theme-pick button { width: auto; padding: 7px 12px; border-radius: 999px; font-size: .9rem; }
+  .menu-list .theme-pick button.on { background: var(--fill); color: #fff; font-weight: 600; }
 
   .avatar { flex: none; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 700;
     background: center/cover; overflow: hidden; user-select: none; }
@@ -118,10 +151,10 @@
   /* Höhe wird per Skript auf den sichtbaren Bereich über der Tastatur gesetzt. */
   .editor { position: fixed; top: 0; left: 0; right: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column;
     height: 100dvh; overflow: hidden; }
-  .editor-head { background: var(--accent); color: #fff; display: flex; align-items: center; gap: 8px;
+  .editor-head { background: var(--head); color: #fff; display: flex; align-items: center; gap: 8px;
     padding: calc(env(safe-area-inset-top) + 10px) 12px 10px; }
   .editor-head h2 { flex: 1; margin: 0; font-size: 1.15rem; }
-  .editor-done { background: #fff; color: var(--accent); border: 0; border-radius: 999px; padding: 8px 16px;
+  .editor-done { background: #fff; color: var(--fill); border: 0; border-radius: 999px; padding: 8px 16px;
     font-weight: 700; cursor: pointer; }
   .editor-tools { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--card);
     overflow-x: auto; }
@@ -153,7 +186,7 @@
   .welcome p { color: var(--muted); }
   .welcome .btn { margin-top: 12px; }
   .or { color: var(--muted); margin: 24px 0 4px; }
-  .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: #2b2118; color: #fff;
+  .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: var(--toast); color: #fff;
     padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none;
     max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
@@ -175,7 +208,7 @@
   .comment-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 16px; }
   .comment-form textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 22px; padding: 10px 16px;
     background: var(--card); max-height: 160px; line-height: 1.4; }
-  .comment-form .send { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
+  .comment-form .send { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--fill); color: #fff;
     font-size: 1.1rem; cursor: pointer; flex: none; }
   .dialog textarea.field { resize: vertical; min-height: 110px; }
   /* Mehr Abstand zwischen Zutaten, Zubereitung und Notizen */
@@ -1085,7 +1118,11 @@ function renderMenu() {
       ${inFamily ? item("mCats", "🏷️", "Kategorien bearbeiten") : ""}
       ${inFamily ? item("mExport", "💾", "Sicherung speichern") : ""}
       ${inFamily ? item("mImport", "📥", "Sicherung importieren") : ""}
+      <li class="theme-row"><span class="ico">🌙</span><span class="lbl">Design</span>
+        <span class="theme-pick" role="group" aria-label="Design">${[["auto", "Auto"], ["light", "Hell"], ["dark", "Dunkel"]].map(([v, l]) =>
+          `<button data-theme-set="${v}" class="${appTheme.get() === v ? "on" : ""}" aria-pressed="${appTheme.get() === v}">${l}</button>`).join("")}</span></li>
     </ul>`;
+  $("#app").querySelectorAll("[data-theme-set]").forEach(b => b.onclick = () => { appTheme.set(b.dataset.themeSet); renderMenu(); });
   $("#mProfile").onclick = () => go("profil");
   if (!inFamily) return void ($("#mInstall") && ($("#mInstall").onclick = installApp));
   if ($("#mShare")) $("#mShare").onclick = () => shareOrCopy({
